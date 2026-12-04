@@ -1,8 +1,10 @@
 from rest_framework import status
-from rest_framework.response import Response
-from .serializers import CreateContactMSG
 from rest_framework.generics import GenericAPIView
-from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.response import Response
+
+from .client_ip import client_ip
+from .serializers import CreateContactMSG
+from .throttling import ContactThrottle
 
 
 class CreateMessage(GenericAPIView):
@@ -11,14 +13,13 @@ class CreateMessage(GenericAPIView):
     """
 
     serializer_class = CreateContactMSG
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [ContactThrottle]
     throttle_scope = "contact-message"
 
     def post(self, request):
-        serializer = CreateContactMSG(data=request.data)
-
+        serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        serializer.save()
+        serializer.save(ip_address=client_ip(request))
         data = {
             "success": True,
             "response": "Message created"

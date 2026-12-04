@@ -1,11 +1,7 @@
-from django.core.mail import send_mail
-from pathlib import Path
-from django.conf import settings
 import os
-from dotenv import load_dotenv
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(os.path.join(BASE_DIR, ".env"))
+from django.conf import settings
+from django.core.mail import send_mail
 
 
 def contact_response(name, email):
@@ -33,7 +29,7 @@ def contact_response(name, email):
         message,
         email_from,
         recipient_list,
-        fail_silently=True,
+        fail_silently=False,
     )
 
     return True
@@ -58,7 +54,7 @@ def personal_message(name, email, message):
         message,
         email_from,
         recipient_list,
-        fail_silently=True,
+        fail_silently=False,
     )
 
     return True
