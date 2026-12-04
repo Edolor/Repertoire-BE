@@ -49,8 +49,10 @@ class AboutDataTestCase(APITestCase):
         self.assertEqual(len(body["education"]), 1)
 
     def test_json_only_in_production(self):
-        response = self.client.get(reverse("about:list"), HTTP_ACCEPT="text/html")
-        self.assertEqual(response["Content-Type"], "application/json")
+        for accept in ["text/html", "text/html,application/xhtml+xml,*/*;q=0.8", "application/json"]:
+            response = self.client.get(reverse("about:list"), HTTP_ACCEPT=accept)
+            self.assertEqual(response.status_code, 200, accept)
+            self.assertEqual(response["Content-Type"], "application/json", accept)
 
 
 class CorsTestCase(APITestCase):

@@ -23,8 +23,8 @@ class Experience(models.Model):
 
     type = models.CharField(max_length=1, blank=False, choices=TYPE)
     start_date = models.DateField(blank=False, validators=[validate_date])
-    end_date = models.DateField(blank=True, null=True, validators=[
-                                validate_date])  # Can be till present
+    # Blank means ongoing. A future date is allowed: an expected graduation.
+    end_date = models.DateField(blank=True, null=True)
     institution = models.CharField(max_length=150, blank=False)
     location = models.CharField(max_length=150, blank=False)
     about = models.CharField(max_length=150, blank=False)
