@@ -65,13 +65,31 @@ def _get_conversation(conv_id, visitor_id: str) -> Conversation:
 
 
 def _history(conv: Conversation) -> list[LLMMessage]:
-    turns = (
+    turns = list(
         conv.messages.filter(blocked_reason="")
         .order_by("-created_at")[: settings.ASSISTANT_HISTORY_TURNS]
     )
+    turns.reverse()
+    # A question whose answer failed or was cut off has no model turn after
+    # it. Leave it out so the roles still alternate.
     return [
-        LLMMessage(role=m.role, content=m.content) for m in reversed(list(turns))
+        LLMMessage(role=m.role, content=m.content)
+        for i, m in enumerate(turns)
+        if m.role != "user"
+        or (i + 1 < len(turns) and turns[i + 1].role == "model")
     ]
+
+
+def _text(value) -> str:
+    """A JSON string field as text Postgres can store, else ""."""
+    if not isinstance(value, str):
+        return ""
+    value = value.replace("\x00", "")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return ""
+    return value
 
 
 @csrf_exempt
@@ -95,11 +113,9 @@ def message(request):
     if not isinstance(body, dict):
         return JsonResponse({"error": "bad_request"}, status=400)
 
-    user_text = body.get("message")
-    user_text = user_text.strip() if isinstance(user_text, str) else ""
+    user_text = _text(body.get("message")).strip()
     conv_id = body.get("conversationId")
-    visitor_id = body.get("visitorId")
-    visitor_id = visitor_id[:128] if isinstance(visitor_id, str) else ""
+    visitor_id = _text(body.get("visitorId"))[:128]
     if not user_text:
         return JsonResponse({"error": "bad_request"}, status=400)
 
@@ -112,9 +128,9 @@ def message(request):
         Message.objects.create(
             conversation=conv,
             role="user",
-            content=redact_pii(user_text).sanitized[
-                : settings.ASSISTANT_MAX_INPUT_CHARS
-            ],
+            content=redact_pii(
+                user_text[: settings.ASSISTANT_MAX_INPUT_CHARS]
+            ).sanitized,
             blocked_reason=(screen.reason or "blocked")[:64],
         )
 
