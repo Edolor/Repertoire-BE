@@ -21,7 +21,12 @@ cd /home/ec2-user/app || exit 1
 
 echo "Building and starting Docker containers..."
 
-sudo docker-compose -f docker-compose.prod.yml up --build -d
+sudo docker-compose -f docker-compose.prod.yml up --build -d database backend nginx
+
+# The assistant's gateway goes up on its own so a failed build or start
+# leaves the rest of the API running; the assistant then answers 503.
+sudo docker-compose -f docker-compose.prod.yml up --build -d llm-gateway \
+  || echo "llm-gateway did not start; the API runs without the assistant"
 
 echo "Waiting for database to be ready..."
 sleep 10  # Ensure PostgreSQL starts before running migrations

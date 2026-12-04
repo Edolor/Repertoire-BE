@@ -3,19 +3,51 @@ version: "3.8"
 services:
   backend:
     build: .
-    command: [ "python", "manage.py", "runserver", "0.0.0.0:8000" ]
+    # createcachetable makes the assistant's rate-limit and budget table.
+    command: >
+      sh -c "
+      python manage.py migrate &&
+      python manage.py createcachetable &&
+      python manage.py runserver 0.0.0.0:8000
+      "
+    env_file:
+      - .env
     networks:
       - server-side
     volumes:
       - .:/app
     ports:
       - "8000:8000"
+    # Only the database. The backend reaches llm-gateway per request, so a
+    # gateway that is down or missing never holds the API back.
     depends_on:
-      - database
+      database:
+        condition: service_healthy
+
+  # Owns the Gemini SDK, which needs google-auth>=2 and so cannot share an
+  # image with django-googledrive-storage's google-auth 1.35. Internal
+  # only: `expose`, never `ports`.
+  llm-gateway:
+    build: ./llm_gateway
+    env_file:
+      - .env  # GOOGLE_API_KEY; without it the gateway starts and answers 503
+    expose:
+      - "8800"
+    networks:
+      - server-side
+    restart: unless-stopped
 
   database:
-    image: postgres:17  # match the data volume; a new major needs pg_upgrade
+    # postgres:17 plus the vector extension the assistant needs. Same major
+    # as the data volume (a new one needs pg_upgrade) and the same Debian
+    # release, so the glibc collation under existing indexes is unchanged.
+    image: pgvector/pgvector:pg17-trixie
     shm_size: 200mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
     environment:
       # Local only. Set POSTGRES_PASSWORD in your shell or .env to override.
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}

@@ -16,8 +16,10 @@ services:
       python manage.py migrate admin &&
       python manage.py migrate sessions &&
       python manage.py migrate &&
+      python manage.py createcachetable &&
       python manage.py loaddata db_backup.json &&
       gunicorn base.wsgi:application --bind 0.0.0.0:8000
+      --workers 3 --threads 4 --timeout 120
       "
     networks:
       - server-side
@@ -25,8 +27,22 @@ services:
       - json-data:/app
     ports:
       - "8000:8000"
+    # Not llm-gateway: the backend calls it per request, so a gateway that
+    # is down or missing never stops the API from starting.
     depends_on:
       - database
+
+  # Owns the Gemini SDK. Internal only: `expose`, never `ports`.
+  llm-gateway:
+    build:
+      context: ./llm_gateway
+    env_file:
+      - .env  # GOOGLE_API_KEY; without it the gateway starts and answers 503
+    expose:
+      - "8800"
+    networks:
+      - server-side
+    restart: unless-stopped
 
   nginx:
     image: nginx:latest
@@ -45,7 +61,10 @@ services:
       - backend
 
   database:
-    image: postgres:17  # match the data volume; a new major needs pg_upgrade
+    # postgres:17 plus the vector extension the assistant needs. Same major
+    # as the data volume (a new one needs pg_upgrade) and the same Debian
+    # release, so the glibc collation under existing indexes is unchanged.
+    image: pgvector/pgvector:pg17-trixie
     shm_size: 500mb
     networks:
       - server-side

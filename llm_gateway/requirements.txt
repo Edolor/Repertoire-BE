@@ -1,0 +1,5 @@
+# Isolated from the Django image on purpose. The SDK pulls google-auth>=2
+# (+ pydantic 2, httpx, websockets), which would break the Django image's
+# pinned google-auth==1.35 used by django-googledrive-storage. Keeping it
+# here means that blast radius is contained to this one process.
+google-genai==2.4.0
