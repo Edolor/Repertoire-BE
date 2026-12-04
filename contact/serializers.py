@@ -11,7 +11,10 @@ from .models import Contact
 # link can't ride along in mail sent from this address.
 _NAME_PUNCTUATION = set(".,'&()-`\u00b4\u2019\u2010\u2011")
 _JOINERS = {"\u200c", "\u200d"}  # used inside Persian and Indic names
-_DOMAIN_LIKE = re.compile(r"[A-Za-z0-9-]+\.[a-z]{2,}\b")
+# Any letters or digits on both sides of a dot (two or more after it) look
+# like a domain in any script or case; so does digit.digit (an IP). "J. R."
+# and "Ph.D" still pass. "St.John" needs a space, which the message says.
+_DOMAIN_LIKE = re.compile(r"[\w\u200c\u200d]\.[\w\u200c\u200d]{2,}|\d\.\d")
 
 
 def _looks_like_a_name(value):
