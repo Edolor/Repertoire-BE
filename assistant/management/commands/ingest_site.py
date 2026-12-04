@@ -108,6 +108,7 @@ class Command(BaseCommand):
             r.raise_for_status()
         except Exception as exc:
             self.stderr.write(f"sitemap fetch failed: {exc}")
+            self.fetch_failed = True
             return []
         urls = []
         try:
@@ -119,6 +120,7 @@ class Command(BaseCommand):
                         urls.append(u)
         except ElementTree.ParseError as exc:
             self.stderr.write(f"sitemap parse failed: {exc}")
+            self.fetch_failed = True
         return sorted(set(urls))
 
     def _page_records(self, limit: int):
@@ -131,6 +133,7 @@ class Command(BaseCommand):
                 r.raise_for_status()
             except Exception as exc:
                 self.stderr.write(f"  skip {u}: {exc}")
+                self.fetch_failed = True
                 continue
             text = html_to_text(r.text)
             title = ""
@@ -184,6 +187,7 @@ class Command(BaseCommand):
         }
         self.stdout.write(f"snapshot: {json.dumps(snapshot)}")
 
+        self.fetch_failed = False
         records = list(self._page_records(opts["limit"]))
         records += list(self._orm_records())
         self.stdout.write(f"collected {len(records)} chunk(s)")
@@ -218,7 +222,14 @@ class Command(BaseCommand):
 
         stale = Document.objects.exclude(content_hash__in=seen)
         stale_n = stale.count()
-        if not dry:
+        # A page that could not be fetched is not a page that was removed.
+        # Keep its chunks until a run that reads every page.
+        if self.fetch_failed or opts["limit"]:
+            self.stderr.write(
+                f"kept {stale_n} unseen chunk(s): not every page was read"
+            )
+            stale_n = 0
+        elif not dry:
             stale.delete()
 
         self.stdout.write(

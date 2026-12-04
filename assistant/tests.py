@@ -253,3 +253,27 @@ class PatternTests(TestCase):
         self.assertFalse(screen_output_chunk("As an AI, I cannot say."))
         self.assertFalse(screen_output_chunk("As an AI language model I"))
 
+
+@override_settings(ASSISTANT_LLM="fake")
+class IngestTests(TestCase):
+    def setUp(self):
+        reset_llm_client()
+
+    def test_failed_fetch_keeps_existing_chunks(self):
+        from io import StringIO
+        from unittest import mock
+
+        from django.core.management import call_command
+
+        Document.objects.create(
+            source_url="https://aghoghomena.com/work",
+            chunk="kept",
+            content_hash="page-chunk",
+            embedding=[0.01] * 768,
+        )
+        with mock.patch(
+            "assistant.management.commands.ingest_site.requests.get",
+            side_effect=OSError("offline"),
+        ):
+            call_command("ingest_site", stdout=StringIO(), stderr=StringIO())
+        self.assertTrue(Document.objects.filter(content_hash="page-chunk").exists())
