@@ -76,7 +76,8 @@ class ContactTestCase(APITestCase):
 
     def test_rejects_links_and_line_breaks_in_name(self):
         for name in ["Win money at http://spam.example", "visit spam.xyz now",
-                     "John\nBuy now", "www.example.org"]:
+                     "John\nBuy now", "www.example.org", "bit.ly/x", "evil.co",
+                     "Call 555 0100", "John\u2028Buy", "a@b"]:
             data = {**self.data, "name": name}
             response = self.client.post(reverse("contact:create"), data)
             self.assertEqual(response.status_code, 400, name)
@@ -84,7 +85,7 @@ class ContactTestCase(APITestCase):
         self.assertEqual(len(mail.outbox), 0)
 
     def test_accepts_ordinary_names(self):
-        for name in ["Dr. Ana Ruiz", "Zoë O'Neil", "李雷"]:
+        for name in ["Dr. Ana Ruiz", "Zoë O'Neil", "李雷", "Jean-Luc Picard", "J. R. R. Tolkien", "Nguyễn Văn A"]:
             cache.clear()
             response = self.client.post(reverse("contact:create"), {**self.data, "name": name})
             self.assertEqual(response.status_code, 201, name)
@@ -108,3 +109,32 @@ class ContactTestCase(APITestCase):
             response = self.client.post(url, self.data, HTTP_CF_CONNECTING_IP="198.51.100.9",
                                         HTTP_X_FORWARDED_FOR=f"10.0.0.{i}")
         self.assertEqual(response.status_code, 429)
+
+    def test_spoofed_or_garbage_ip_is_not_stored(self):
+        self.client.post(reverse("contact:create"), self.data,
+                         HTTP_CF_CONNECTING_IP="<script>", HTTP_X_REAL_IP="1.2.3.4")
+        self.assertEqual(Contact.objects.get().ip_address, "127.0.0.1")
+
+    def test_refused_reply_still_notifies_owner(self):
+        from unittest import mock
+        from contact import mail as contact_mail
+        with mock.patch.object(contact_mail, "send_mail", side_effect=[Exception("refused"), 1]) as send:
+            with self.assertLogs("contact.signals", level="ERROR"):
+                response = self.client.post(reverse("contact:create"), self.data)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(send.call_count, 2)
+
+    def test_restoring_a_backup_sends_no_mail(self):
+        import json, tempfile, os
+        from django.core.management import call_command
+        fixture = [{"model": "contact.contact", "pk": "6f1c1d5e-7a52-4c5a-9a55-2c1b0b8f0c11",
+                    "fields": {"name": "Old Sender", "email": "old@example.com", "message": "hi",
+                               "created": "2025-01-01T00:00:00Z", "ip_address": None}}]
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(fixture, f)
+        try:
+            call_command("loaddata", f.name, verbosity=0)
+        finally:
+            os.unlink(f.name)
+        self.assertEqual(Contact.objects.count(), 1)
+        self.assertEqual(len(mail.outbox), 0)

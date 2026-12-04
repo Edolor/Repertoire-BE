@@ -10,13 +10,19 @@ logger = logging.getLogger(__name__)
 
 
 @receiver(post_save, sender=Contact)
-def send_response(sender, instance, created, **kwargs):
-    if not created:
+def send_response(sender, instance, created, raw=False, **kwargs):
+    # raw is set while loaddata restores a backup (every production start
+    # does). Those are old messages and must not be mailed again.
+    if not created or raw:
         return
     # The message is already saved, so a mail failure must not turn the
-    # visitor's request into an error. It is logged instead of hidden.
-    try:
-        contact_response(instance.name, instance.email)
-        personal_message(instance.name, instance.email, instance.message)
-    except Exception:
-        logger.exception("Contact mail failed for message %s", instance.pk)
+    # visitor's request into an error. Each mail is tried on its own, so a
+    # refused reply address still lets the notification through.
+    for send, args in (
+        (contact_response, (instance.name, instance.email)),
+        (personal_message, (instance.name, instance.email, instance.message)),
+    ):
+        try:
+            send(*args)
+        except Exception:
+            logger.exception("%s failed for contact message %s", send.__name__, instance.pk)
