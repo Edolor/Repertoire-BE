@@ -9,7 +9,14 @@ class Migration(migrations.Migration):
 
     initial = True
 
+    # The user model's groups and permissions point at auth, so auth and
+    # contenttypes have to exist first. Without this a single `migrate` on a
+    # fresh database (the test runner, build.sh) can fail with "Related model
+    # 'auth.group' cannot be resolved". Databases that already ran this
+    # migration are unaffected.
     dependencies = [
+        ("auth", "__first__"),
+        ("contenttypes", "__first__"),
     ]
 
     operations = [
