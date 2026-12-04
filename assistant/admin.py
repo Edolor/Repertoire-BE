@@ -36,19 +36,19 @@ class DocumentAdmin(admin.ModelAdmin):
     def chunk_preview(self, obj):
         return (obj.chunk[:90] + "...") if len(obj.chunk) > 90 else obj.chunk
 
-    @admin.action(description="Include selected in the assistant")
+    @admin.action(description="Include selected in the assistant", permissions=["change"])
     def include_in_assistant(self, request, queryset):
         n = queryset.update(is_embedded=True)
         self.message_user(request, f"{n} document(s) now retrievable.")
 
-    @admin.action(description="Exclude selected from the assistant")
+    @admin.action(description="Exclude selected from the assistant", permissions=["change"])
     def exclude_from_assistant(self, request, queryset):
         n = queryset.update(is_embedded=False)
         self.message_user(
             request, f"{n} document(s) excluded from retrieval."
         )
 
-    @admin.action(description="Re-ingest site content now")
+    @admin.action(description="Re-ingest site content now", permissions=["change"])
     def reingest(self, request, queryset):
         try:
             call_command("ingest_site")
