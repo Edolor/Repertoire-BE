@@ -20,11 +20,12 @@ class ProjectList(ListAPIView):
         Optionally restrict the returned products to a user by filtering
         against a 'tag' query parameter in the URL
         """
-        queryset = Project.objects.all()
+        queryset = Project.objects.prefetch_related("tags")
         tag = self.request.query_params.get("tag")
 
         if tag is not None:
-            queryset = Project.objects.filter(tags__name=tag)
+            # A project can carry the same tag name twice; don't list it twice.
+            queryset = queryset.filter(tags__name=tag).distinct()
 
         return queryset
 
@@ -42,7 +43,7 @@ class ProjectDetail(RetrieveAPIView):
     View to display all details relating to a particular project
     """
     serializer_class = ProjectSerializerDetail
-    queryset = Project.objects.all()
+    queryset = Project.objects.prefetch_related("tags", "tools", "images")
 
     def get_serializer_context(self):
         """

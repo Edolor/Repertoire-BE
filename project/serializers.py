@@ -70,5 +70,5 @@ class ProjectSerializerDetail(serializers.ModelSerializer):
     def get_other_projects(self, object):
         "Extract top 3 latest projects, excluding the current one"
         serializer = ProjectSerializerList(Project.objects.exclude(
-            id=object.id)[:3], many=True, context={'request': self.context["request"]})
+            id=object.id).prefetch_related("tags")[:3], many=True, context={'request': self.context["request"]})
         return serializer.data
