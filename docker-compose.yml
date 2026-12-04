@@ -17,7 +17,8 @@ services:
     image: postgres
     shm_size: 200mb
     environment:
-      POSTGRES_PASSWORD: Jz23dds/1!@##!@.23
+      # Local only. Set POSTGRES_PASSWORD in your shell or .env to override.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
     networks:
       - server-side
     volumes:
