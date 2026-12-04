@@ -6,8 +6,12 @@ BASE_PATH="/home/ec2-user/app"
 BACKUP_FILE="$BASE_PATH/web/db_backup.json"
 FILE_NAME="db_backup.json"
 
-# Run the dumpdata command inside the Docker container
-sudo docker exec -i app_backend_1 python manage.py dumpdata --exclude=auth.group --exclude=auth.permission --exclude=contenttypes --output=/home/app/web/db_backup.json
+# Run the dumpdata command inside the Docker container. The assistant's
+# tables stay out: every start reloads this file, and a stored chunk that
+# ingest_site has since recreated under a new id would fail the load and
+# keep the API down. Its documents come back with ingest_site, and old
+# conversations are meant to expire, not to be restored.
+sudo docker exec -i app_backend_1 python manage.py dumpdata --exclude=auth.group --exclude=auth.permission --exclude=contenttypes --exclude=assistant --output=/home/app/web/db_backup.json
 
 sudo docker cp app_backend_1:/home/app/web/$FILE_NAME $BASE_PATH/$FILE_NAME
 
