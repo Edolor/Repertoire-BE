@@ -30,3 +30,11 @@ cloudflare.*
 /conf*
 db_backup.json
 staticfiles/
+.claude/
+CLAUDE.md
+
+# Local About sync tool, its banner images and the rollback snapshots
+# it writes. Kept on the owner's machine, not in the repo.
+scripts/about_snapshot_*.json
+scripts/sync_about.py
+scripts/about_assets/
