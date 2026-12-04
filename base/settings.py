@@ -23,7 +23,14 @@ EXTERNAL_HOSTNAME = os.environ.get('EXTERNAL_APINAME')
 if EXTERNAL_HOSTNAME:
     ALLOWED_HOSTS.append(EXTERNAL_HOSTNAME)
 
-CORS_ALLOW_ALL_ORIGINS = True
+# Only the portfolio itself may call this API from a browser. Extra origins
+# (a preview deploy, say) can be added as a comma-separated env value.
+CORS_ALLOWED_ORIGINS = [
+    "https://aghoghomena.com",
+    "https://www.aghoghomena.com",
+] + [o.strip() for o in os.getenv("CORS_EXTRA_ORIGINS", "").split(",") if o.strip()]
+if DEBUG:
+    CORS_ALLOWED_ORIGINS += ["http://localhost:3000", "http://127.0.0.1:3000"]
 
 # Application definition
 INSTALLED_APPS = [
@@ -93,7 +100,7 @@ DATABASES = {
 # Email settings
 EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
 EMAIL_HOST = os.getenv("EMAIL_HOST")
-EMAIL_PORT = 587
+EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 EMAIL_USE_TLS = True
 EMAIL_HOST_USER = os.getenv("EMAIL_USERNAME")
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_PASSWORD")
@@ -128,7 +135,10 @@ USE_TZ = True
 STATIC_URL = 'static/'
 
 STATIC_ROOT = os.path.join(BASE_DIR, "staticfiles")
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+}
 
 # Default primary key field type
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
@@ -141,8 +151,41 @@ MEDIA_URL = "media/"
 REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_RATES': {
         'contact-message': '10/day'
+    },
+    # The browsable HTML API is for local work only.
+    'DEFAULT_RENDERER_CLASSES': (
+        ['rest_framework.renderers.JSONRenderer']
+        + (['rest_framework.renderers.BrowsableAPIRenderer'] if DEBUG else [])
+    ),
+}
+
+# Throttle counts have to be shared by every gunicorn worker. The default
+# in-memory cache is per process, which multiplied the daily contact limit.
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache',
+        'LOCATION': os.getenv("CACHE_DIR", "/tmp/portfolio-cache"),
     }
 }
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'handlers': {'console': {'class': 'logging.StreamHandler'}},
+    'root': {'handlers': ['console'], 'level': 'WARNING'},
+}
+
+# Production sits behind Cloudflare and nginx, which terminate TLS.
+if not DEBUG:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = 31536000
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    # Cloudflare already sends plain-HTTP visitors to HTTPS, and nginx only
+    # listens on 443. Redirecting again here would loop if nginx ever stops
+    # passing X-Forwarded-Proto. The preload list is a separate decision.
+    SILENCED_SYSTEM_CHECKS = ["security.W008", "security.W021"]
 
 # GOOLGE DRIVE SETTINGS
 GOOGLE_DRIVE_STORAGE_JSON_KEY_FILE = None
