@@ -2,11 +2,11 @@ asgiref==3.12.1
 cachetools==4.2.4
 certifi==2026.11.20
 charset-normalizer==3.1.0
-Django==4.2.30
+Django==5.2.20
 django-cors-headers==4.9.0
-django-filter==23.5
+django-filter==25.2
 django-googledrive-storage==1.6.0
-djangorestframework==3.15.2
+djangorestframework==3.16.1
 google-api-core==2.10.2
 google-api-python-client==2.86.0
 google-auth==1.35.0
