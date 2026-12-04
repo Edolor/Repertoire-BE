@@ -14,7 +14,7 @@ services:
       - database
 
   database:
-    image: postgres
+    image: postgres:17  # match the data volume; a new major needs pg_upgrade
     shm_size: 200mb
     environment:
       # Local only. Set POSTGRES_PASSWORD in your shell or .env to override.

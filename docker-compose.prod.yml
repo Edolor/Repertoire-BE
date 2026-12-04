@@ -45,7 +45,7 @@ services:
       - backend
 
   database:
-    image: postgres
+    image: postgres:17  # match the data volume; a new major needs pg_upgrade
     shm_size: 500mb
     networks:
       - server-side
