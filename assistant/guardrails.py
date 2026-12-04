@@ -165,9 +165,3 @@ def screen_output_chunk(buffer: str) -> bool:
     """False -> abort the stream. Run against the accumulated buffer so a
     phrase split across chunks is still caught."""
     return not _OUTPUT_BLOCK.search(buffer)
-
-
-def screen_output_final(full: str) -> GuardrailResult:
-    if _OUTPUT_BLOCK.search(full):
-        return GuardrailResult(False, "Response contained forbidden content.")
-    return GuardrailResult(True)

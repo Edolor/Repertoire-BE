@@ -26,6 +26,7 @@ import uuid
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.db.models import F
 from django.http import JsonResponse, StreamingHttpResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -36,7 +37,6 @@ from .guardrails import (
     redact_pii,
     screen_input,
     screen_output_chunk,
-    screen_output_final,
 )
 from .llm import (
     CompletionRequest,
@@ -70,14 +70,15 @@ def _history(conv: Conversation) -> list[LLMMessage]:
         .order_by("-created_at")[: settings.ASSISTANT_HISTORY_TURNS]
     )
     turns.reverse()
-    # A question whose answer failed or was cut off has no model turn after
-    # it. Leave it out so the roles still alternate.
-    return [
-        LLMMessage(role=m.role, content=m.content)
-        for i, m in enumerate(turns)
-        if m.role != "user"
-        or (i + 1 < len(turns) and turns[i + 1].role == "model")
-    ]
+    # Whole question and answer pairs only. A question whose answer failed
+    # or was cut off, or an answer whose question fell outside the window,
+    # is left out, so the turns start with the user and alternate.
+    history: list[LLMMessage] = []
+    for question, answer in zip(turns, turns[1:]):
+        if question.role == "user" and answer.role == "model":
+            history.append(LLMMessage(role="user", content=question.content))
+            history.append(LLMMessage(role="model", content=answer.content))
+    return history
 
 
 def _text(value) -> str:
@@ -200,17 +201,22 @@ def message(request):
                 full = candidate
                 yield _sse({"text": chunk.text})
 
-            if not aborted:
-                final = screen_output_final(full)
-                if not final.allowed:
-                    conv.flagged_count += 1
-                    conv.save(update_fields=["flagged_count"])
-
+            if aborted:
+                reason = "aborted_mid_stream"
+                Conversation.objects.filter(pk=conv.pk).update(
+                    flagged_count=F("flagged_count") + 1
+                )
+            elif not full.strip():
+                # Nothing came back (a provider safety stop, say). Kept out
+                # of history, where an empty turn would be rejected.
+                reason = "empty"
+            else:
+                reason = ""
             Message.objects.create(
                 conversation=conv,
                 role="model",
                 content=full,
-                blocked_reason="aborted_mid_stream" if aborted else "",
+                blocked_reason=reason,
                 input_tokens=in_tok or None,
                 output_tokens=out_tok or None,
             )
