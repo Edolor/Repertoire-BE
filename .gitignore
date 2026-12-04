@@ -27,5 +27,6 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 cloudflare.*
-conf*db_backup.json
+conf*
+db_backup.json
 staticfiles/
