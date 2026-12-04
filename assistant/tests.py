@@ -100,6 +100,37 @@ class EndpointTests(TestCase):
         )
         self.assertEqual(resp.status_code, 503)
 
+    @override_settings(ASSISTANT_RATE_BURST="2/min", ASSISTANT_USE_CLASSIFIER=False)
+    def test_burst_limit_returns_429_with_retry_after(self):
+        codes = []
+        for _ in range(3):
+            resp = self.c.post(
+                "/assistant/message/",
+                data=json.dumps({"message": "what does he build?"}),
+                content_type="application/json",
+                HTTP_CF_CONNECTING_IP="203.0.113.9",
+            )
+            codes.append(resp.status_code)
+        self.assertEqual(codes, [200, 200, 429])
+        self.assertEqual(resp.json()["error"], "rate_limited")
+        self.assertTrue(1 <= resp.json()["retryAfter"] <= 60)
+
+    @override_settings(ASSISTANT_DAILY_TOKEN_BUDGET=5, ASSISTANT_USE_CLASSIFIER=False)
+    def test_spent_budget_pauses_the_assistant(self):
+        first = self.c.post(
+            "/assistant/message/",
+            data=json.dumps({"message": "what does he build?"}),
+            content_type="application/json",
+        )
+        self.assertIn('"done": true', self._consume(first))
+        second = self.c.post(
+            "/assistant/message/",
+            data=json.dumps({"message": "and then?"}),
+            content_type="application/json",
+        )
+        self.assertEqual(second.status_code, 503)
+        self.assertEqual(second.json(), {"error": "assistant_paused"})
+
     def test_bad_body_400(self):
         resp = self.c.post(
             "/assistant/message/",
