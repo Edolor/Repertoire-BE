@@ -131,6 +131,24 @@ class EndpointTests(TestCase):
         self.assertEqual(second.status_code, 503)
         self.assertEqual(second.json(), {"error": "assistant_paused"})
 
+    def test_budget_survives_a_cull_of_rate_limit_keys(self):
+        import time
+
+        from django.core.cache import caches
+
+        from . import ratelimit
+
+        ratelimit.add_spend(1234)
+        counters = caches["assistant"]
+        counters.set_many({f"asst:rl:60:198.51.100.{i}:1": 1 for i in range(50)})
+        counters._max_entries, counters._cull_frequency = 10, 1
+        try:
+            counters.set("asst:rl:60:198.51.100.250:1", 1)
+        finally:
+            counters._max_entries, counters._cull_frequency = 20000, 3
+        key = ratelimit._BUDGET_KEY.format(day=int(time.time()) // 86400)
+        self.assertEqual(caches["assistant_budget"].get(key), 1234)
+
     def test_bad_body_400(self):
         resp = self.c.post(
             "/assistant/message/",

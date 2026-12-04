@@ -176,15 +176,19 @@ CACHES = {
         'LOCATION': os.getenv("CACHE_DIR", "/tmp/portfolio-cache"),
         'OPTIONS': {'MAX_ENTRIES': 20000},
     },
-    # The site assistant's rate limit and daily token budget. A database
-    # table (made by `manage.py createcachetable`) is shared by every
-    # worker and survives a redeploy, so the day's spend is not forgotten.
-    # Culling drops keys in name order, budget key first, so the cap is
-    # set well above a day's per-visitor keys.
+    # The site assistant's rate limit counters. A database table (made by
+    # `manage.py createcachetable`) is shared by every worker and survives
+    # a redeploy.
     'assistant': {
         'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
         'LOCATION': 'assistant_cache_table',
         'OPTIONS': {'MAX_ENTRIES': 20000},
+    },
+    # The daily token budget gets a table of its own, so a flood of
+    # per-visitor keys can never cull it and reset the day's spend.
+    'assistant_budget': {
+        'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+        'LOCATION': 'assistant_budget_table',
     },
 }
 

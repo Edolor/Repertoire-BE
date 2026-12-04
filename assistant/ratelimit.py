@@ -52,7 +52,7 @@ _BUDGET_KEY = "asst:budget:{day}"
 
 
 def budget_exceeded() -> bool:
-    cache = caches["assistant"]
+    cache = caches["assistant_budget"]
     day = int(time.time()) // 86400
     spent = cache.get(_BUDGET_KEY.format(day=day), 0)
     return spent >= settings.ASSISTANT_DAILY_TOKEN_BUDGET
@@ -61,7 +61,7 @@ def budget_exceeded() -> bool:
 def add_spend(tokens: int) -> None:
     if not tokens:
         return
-    cache = caches["assistant"]
+    cache = caches["assistant_budget"]
     day = int(time.time()) // 86400
     key = _BUDGET_KEY.format(day=day)
     cache.set(key, cache.get(key, 0) + tokens, timeout=86400)
