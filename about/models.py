@@ -12,7 +12,7 @@ def validate_date(value):
     Disallow future date for DateField
     """
     if value > date.today():
-        return ValidationError(_("Date must be today or in the past"))
+        raise ValidationError(_("Date must be today or in the past"))
 
 
 class Experience(models.Model):
