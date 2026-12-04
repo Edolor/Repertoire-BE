@@ -1,0 +1,218 @@
+"""
+Streaming chat endpoint.
+
+Plain Django view (not DRF): DRF's Response does not stream, and a sync
+generator + StreamingHttpResponse is the right-sized tool under gunicorn
+gthread workers at portfolio traffic. SSE frame contract (one JSON object
+per `data:` line):
+
+Before any stream starts, a JSON 503 {"error": "assistant_unavailable"}
+means no model is configured or the gateway cannot be reached, and
+{"error": "assistant_paused"} means the kill switch or the daily budget.
+
+  {"conversationId": "..."}      always first
+  {"notice": "redacted: email"}  optional, before the answer
+  {"text": "partial"}            zero or more
+  {"refusal": "reason"}          terminal, replaces/aborts the answer
+  {"error": "..."}               terminal, never leaks internals
+  {"done": true}                 always last on success
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+
+from django.conf import settings
+from django.http import JsonResponse, StreamingHttpResponse
+from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
+
+from . import ratelimit
+from .guardrails import (
+    screen_input,
+    screen_output_chunk,
+    screen_output_final,
+)
+from .llm import (
+    CompletionRequest,
+    Message as LLMMessage,
+    get_llm_client,
+    llm_configured,
+)
+from .models import Conversation, Message
+from .prompts import NO_CONTEXT, SYSTEM_PROMPT
+from .retrieval import build_context, retrieve
+
+log = logging.getLogger("assistant")
+
+
+def _sse(obj: dict) -> str:
+    return f"data: {json.dumps(obj)}\n\n"
+
+
+def _get_conversation(conv_id: str | None, visitor_id: str) -> Conversation:
+    if conv_id:
+        try:
+            return Conversation.objects.get(id=conv_id)
+        except (Conversation.DoesNotExist, ValueError, TypeError):
+            pass
+    return Conversation.objects.create(visitor_id=visitor_id[:128])
+
+
+def _history(conv: Conversation) -> list[LLMMessage]:
+    turns = (
+        conv.messages.filter(blocked_reason="")
+        .order_by("-created_at")[: settings.ASSISTANT_HISTORY_TURNS]
+    )
+    return [
+        LLMMessage(role=m.role, content=m.content) for m in reversed(list(turns))
+    ]
+
+
+@csrf_exempt
+@require_POST
+def message(request):
+    if not settings.ASSISTANT_ENABLED or ratelimit.budget_exceeded():
+        return JsonResponse({"error": "assistant_paused"}, status=503)
+    if not llm_configured():
+        return _unavailable()
+
+    ok, retry = ratelimit.check(request)
+    if not ok:
+        return JsonResponse(
+            {"error": "rate_limited", "retryAfter": retry}, status=429
+        )
+
+    try:
+        body = json.loads(request.body or b"{}")
+    except (ValueError, TypeError):
+        return JsonResponse({"error": "bad_request"}, status=400)
+
+    user_text = (body.get("message") or "").strip()
+    conv_id = body.get("conversationId")
+    visitor_id = (body.get("visitorId") or "")[:128]
+    if not user_text:
+        return JsonResponse({"error": "bad_request"}, status=400)
+
+    request_id = uuid.uuid4().hex
+    screen = screen_input(user_text)
+    conv = _get_conversation(conv_id, visitor_id)
+
+    if not screen.allowed:
+        Message.objects.create(
+            conversation=conv,
+            role="user",
+            content=user_text[: settings.ASSISTANT_MAX_INPUT_CHARS],
+            blocked_reason=(screen.reason or "blocked")[:64],
+        )
+
+        def blocked_stream():
+            yield _sse({"conversationId": str(conv.id)})
+            yield _sse({"refusal": screen.reason})
+            yield _sse({"done": True})
+
+        return _stream_response(blocked_stream())
+
+    clean = screen.sanitized or user_text
+    try:
+        items = retrieve(clean)
+    except Exception:
+        # Embedding goes through the gateway too, so this is where a
+        # gateway that is down or has no key shows up.
+        log.exception("assistant retrieval failed (request_id=%s)", request_id)
+        return _unavailable()
+    Message.objects.create(conversation=conv, role="user", content=clean)
+
+    context = build_context(items) or NO_CONTEXT
+    system_prompt = SYSTEM_PROMPT.format(context=context)
+    history = _history(conv)
+
+    def event_stream():
+        import time as _t
+
+        t0 = _t.monotonic()
+        yield _sse({"conversationId": str(conv.id)})
+        if screen.notice:
+            yield _sse({"notice": screen.notice})
+
+        full = ""
+        aborted = False
+        in_tok = out_tok = 0
+        try:
+            client = get_llm_client()
+            # Truthful stage marker: rate-limit + guardrails + retrieval
+            # are done; the model is about to generate. The UI animates
+            # the wait before this on real signals, not theater.
+            yield _sse({"stage": "generating"})
+            req = CompletionRequest(
+                messages=history + [LLMMessage(role="user", content=clean)],
+                model="default-chat",
+                system_prompt=system_prompt,
+                temperature=0.4,
+                max_tokens=settings.ASSISTANT_MAX_OUTPUT_TOKENS,
+                request_id=request_id,
+                consumer="aghoghomena-site",
+            )
+            for chunk in client.stream(req):
+                if chunk.input_tokens:
+                    in_tok = chunk.input_tokens
+                if chunk.output_tokens:
+                    out_tok = chunk.output_tokens
+                if not chunk.text:
+                    continue
+                candidate = full + chunk.text
+                if not screen_output_chunk(candidate):
+                    aborted = True
+                    yield _sse({"refusal": "Response blocked."})
+                    break
+                full = candidate
+                yield _sse({"text": chunk.text})
+
+            if not aborted:
+                final = screen_output_final(full)
+                if not final.allowed:
+                    conv.flagged_count += 1
+                    conv.save(update_fields=["flagged_count"])
+
+            Message.objects.create(
+                conversation=conv,
+                role="model",
+                content=full,
+                blocked_reason="aborted_mid_stream" if aborted else "",
+                input_tokens=in_tok or None,
+                output_tokens=out_tok or None,
+            )
+            ratelimit.add_spend((in_tok or 0) + (out_tok or 0))
+            yield _sse(
+                {
+                    "done": True,
+                    "outputTokens": out_tok or None,
+                    "inputTokens": in_tok or None,
+                    "ms": int((_t.monotonic() - t0) * 1000),
+                }
+            )
+        except Exception:
+            log.exception("assistant stream failed (request_id=%s)", request_id)
+            Message.objects.create(
+                conversation=conv,
+                role="model",
+                content=full,
+                blocked_reason="error",
+            )
+            yield _sse({"error": "Something went wrong."})
+
+    return _stream_response(event_stream())
+
+
+def _unavailable() -> JsonResponse:
+    return JsonResponse({"error": "assistant_unavailable"}, status=503)
+
+
+def _stream_response(gen) -> StreamingHttpResponse:
+    resp = StreamingHttpResponse(gen, content_type="text/event-stream")
+    resp["Cache-Control"] = "no-cache"
+    resp["X-Accel-Buffering"] = "no"  # disable nginx buffering for SSE
+    return resp

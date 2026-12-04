@@ -47,6 +47,7 @@ INSTALLED_APPS = [
     'account.apps.AccountConfig',
     'project.apps.ProjectConfig',
     'about.apps.AboutConfig',
+    'assistant.apps.AssistantConfig',
     'gdstorage',
 ]
 
@@ -174,7 +175,17 @@ CACHES = {
         'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache',
         'LOCATION': os.getenv("CACHE_DIR", "/tmp/portfolio-cache"),
         'OPTIONS': {'MAX_ENTRIES': 20000},
-    }
+    },
+    # The site assistant's rate limit and daily token budget. A database
+    # table (made by `manage.py createcachetable`) is shared by every
+    # worker and survives a redeploy, so the day's spend is not forgotten.
+    # Culling drops keys in name order, budget key first, so the cap is
+    # set well above a day's per-visitor keys.
+    'assistant': {
+        'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+        'LOCATION': 'assistant_cache_table',
+        'OPTIONS': {'MAX_ENTRIES': 20000},
+    },
 }
 
 LOGGING = {
@@ -200,3 +211,50 @@ if not DEBUG:
 GOOGLE_DRIVE_STORAGE_JSON_KEY_FILE = None
 GOOGLE_DRIVE_STORAGE_MEDIA_ROOT = "/media/"
 CSRF_TRUSTED_ORIGINS = ['https://api.aghoghomena.com']
+
+# Site assistant (retrieval-grounded chat)
+# "gateway" (the llm-gateway sidecar), "gemini" (in-process SDK, not
+# installed in this image) or "fake" (deterministic, offline). Left empty,
+# the gateway is used when GOOGLE_API_KEY is set; without a key the
+# endpoint answers 503 and the rest of the API is unaffected.
+ASSISTANT_LLM = os.getenv("ASSISTANT_LLM", "")
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
+# Internal-only address of the llm-gateway sidecar (compose service name).
+ASSISTANT_LLM_GATEWAY_URL = os.getenv(
+    "ASSISTANT_LLM_GATEWAY_URL", "http://llm-gateway:8800"
+)
+
+# Logical to concrete model ids. Confirm against the live catalogue with
+# `manage.py assistant_models` and re-pin via env. As of 2026-05 the
+# gemini-2.0 line returns 404 for new keys; gemini-2.5-flash-lite is the
+# cheapest tier that streams and reports token usage.
+ASSISTANT_MODEL_CHAT = os.getenv("ASSISTANT_MODEL_CHAT", "gemini-2.5-flash-lite")
+ASSISTANT_MODEL_CLASSIFIER = os.getenv(
+    "ASSISTANT_MODEL_CLASSIFIER", "gemini-2.5-flash-lite"
+)
+# gemini-embedding-001 is natively 3072 wide. 768 is requested through
+# output_dimensionality so the pgvector HNSW index stays valid (it caps at
+# 2000 dimensions).
+ASSISTANT_MODEL_EMBED = os.getenv(
+    "ASSISTANT_MODEL_EMBED", "gemini-embedding-001"
+)
+# Must match the pgvector column width (assistant.models.EMBED_DIM). The
+# `assistant_models` command fails loudly if the live model disagrees.
+ASSISTANT_EMBED_DIM = int(os.getenv("ASSISTANT_EMBED_DIM", "768"))
+
+ASSISTANT_ENABLED = os.getenv("ASSISTANT_ENABLED", "true") == "true"
+ASSISTANT_USE_CLASSIFIER = os.getenv(
+    "ASSISTANT_USE_CLASSIFIER", "true"
+) == "true"
+ASSISTANT_MAX_INPUT_CHARS = int(os.getenv("ASSISTANT_MAX_INPUT_CHARS", "2000"))
+ASSISTANT_MAX_OUTPUT_TOKENS = int(
+    os.getenv("ASSISTANT_MAX_OUTPUT_TOKENS", "1024")
+)
+ASSISTANT_HISTORY_TURNS = int(os.getenv("ASSISTANT_HISTORY_TURNS", "10"))
+ASSISTANT_RETRIEVAL_K = int(os.getenv("ASSISTANT_RETRIEVAL_K", "4"))
+ASSISTANT_RETENTION_DAYS = int(os.getenv("ASSISTANT_RETENTION_DAYS", "90"))
+ASSISTANT_RATE_BURST = os.getenv("ASSISTANT_RATE_BURST", "15/min")
+ASSISTANT_RATE_DAILY = os.getenv("ASSISTANT_RATE_DAILY", "200/day")
+ASSISTANT_DAILY_TOKEN_BUDGET = int(
+    os.getenv("ASSISTANT_DAILY_TOKEN_BUDGET", "3000000")
+)

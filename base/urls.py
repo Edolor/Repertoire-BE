@@ -10,6 +10,7 @@ urlpatterns = [
     path('projects/', include("project.urls")),
     path('contact/', include("contact.urls")),
     path('about/', include("about.urls")),
+    path('assistant/', include("assistant.urls")),
 ]
 
 if settings.DEBUG:
