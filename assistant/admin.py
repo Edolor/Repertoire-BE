@@ -25,7 +25,19 @@ class DocumentAdmin(admin.ModelAdmin):
     list_filter = ("is_embedded", "source_url")
     search_fields = ("title", "source_url", "chunk")
     list_per_page = 50
-    readonly_fields = ("content_hash", "created_at", "updated_at")
+    # Content comes from ingest_site and is matched to it by content_hash,
+    # so only the curation switch is editable here. An edited chunk would
+    # keep the vector and hash of the text it replaced.
+    fields = (
+        "is_embedded",
+        "source_url",
+        "title",
+        "chunk",
+        "content_hash",
+        "created_at",
+        "updated_at",
+    )
+    readonly_fields = fields[1:]
     actions = ("include_in_assistant", "exclude_from_assistant", "reingest")
 
     # Documents come from ingest_site, which also deletes any it did not
