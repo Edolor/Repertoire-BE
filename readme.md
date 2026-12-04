@@ -138,6 +138,20 @@ EXTERNAL_HOSTNAME=your-external-hostname
 
 Make sure to replace the placeholder values with your actual credentials and configurations.
 
+### Site assistant
+
+`POST /assistant/message/` answers questions about the portfolio from site content stored in pgvector, and streams the reply as server-sent events. The Gemini SDK runs in its own container, `llm-gateway`, which the backend reaches over the internal network.
+
+```env
+GOOGLE_API_KEY=your-gemini-key   # read by the backend and llm-gateway
+ASSISTANT_ENABLED=true           # false pauses the endpoint (503)
+ASSISTANT_LLM=                   # empty: gateway when a key is set; "fake" for offline work
+```
+
+Without `GOOGLE_API_KEY` (and without `ASSISTANT_LLM=fake`) the endpoint returns `503 {"error": "assistant_unavailable"}` and the rest of the API is unaffected. Other knobs (models, rate limits, daily token budget, retention) are in `base/settings.py`.
+
+Load site content with `python manage.py ingest_site`, check the configured models with `python manage.py assistant_models`, and remove old conversations with `python manage.py purge_conversations`.
+
 ## API Rate Limiting
 
 This project implements API rate limiting for specific endpoints, such as the contact form submission. The rate limit is configured using Django REST Framework's throttle settings.
