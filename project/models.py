@@ -72,22 +72,6 @@ class Project(models.Model):
     def __str__(self):
         return self.title
 
-    def save(self):
-        """Handle resizing of thumbnail"""
-        # if self.thumbnail:
-        #     img = Img.open(self.thumbnail)
-        #     # if img.height > 800 or img.width > 600:
-        #     output_size = (800, 600)
-        #     img.thumbnail(output_size)  # Maintains aspect ratio
-        #     # img.save(self.thumbnail.path)
-
-        #     # Save the resized image to a BytesIo object
-        #     # image_io = BytesIO()
-
-        #     self.thumbnail = img
-
-        super().save()
-
 
 class Tag(models.Model):
     name = models.CharField(max_length=120, blank=False, null=False)

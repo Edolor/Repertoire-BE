@@ -3,8 +3,13 @@ from . import models
 from rest_framework.test import APITestCase
 from rest_framework import status
 from datetime import date
+from unittest import mock
+
+from gdstorage.storage import GoogleDriveStorage
 
 
+# Files live on Google Drive in production. Tests never call Drive.
+@mock.patch.object(GoogleDriveStorage, "url", lambda self, name: f"https://files.test/{name}")
 class ProjectTestCase(APITestCase):
     """
     Test cases for project app
@@ -67,3 +72,18 @@ class ProjectTestCase(APITestCase):
             reverse("project:detail", args=(self.project.id,)), data)
         self.assertEqual(response.status_code,
                          status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def test_create_and_update_accept_django_save_arguments(self):
+        self.project.title = "Zender 2"
+        self.project.save(update_fields=["title"])
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.title, "Zender 2")
+
+    def test_tag_filter_lists_each_project_once(self):
+        a = models.Tag.objects.create(name="web")
+        b = models.Tag.objects.create(name="web")
+        a.project.add(self.project)
+        b.project.add(self.project)
+        response = self.client.get(reverse("project:list"), {"tag": "web"})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()["count"], 1)
