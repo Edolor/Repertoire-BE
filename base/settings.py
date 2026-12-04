@@ -104,6 +104,9 @@ EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 EMAIL_USE_TLS = True
 EMAIL_HOST_USER = os.getenv("EMAIL_USERNAME")
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_PASSWORD")
+# A stalled mail server must not hold the contact request until gunicorn
+# kills the worker.
+EMAIL_TIMEOUT = 10
 
 # Password validators
 AUTH_PASSWORD_VALIDATORS = [
@@ -152,19 +155,25 @@ REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_RATES': {
         'contact-message': '10/day'
     },
-    # The browsable HTML API is for local work only.
+    # The browsable HTML API is for local work only. In production every
+    # client gets JSON, whatever its Accept header asks for.
     'DEFAULT_RENDERER_CLASSES': (
         ['rest_framework.renderers.JSONRenderer']
         + (['rest_framework.renderers.BrowsableAPIRenderer'] if DEBUG else [])
     ),
+    **({} if DEBUG else {
+        'DEFAULT_CONTENT_NEGOTIATION_CLASS': 'base.negotiation.AlwaysJSON',
+    }),
 }
 
-# Throttle counts have to be shared by every gunicorn worker. The default
-# in-memory cache is per process, which multiplied the daily contact limit.
+# Throttle counts live in files so every gunicorn worker sees the same
+# count (the in-memory default is per process). The cap is high enough that
+# a burst from many addresses can't push older counts out.
 CACHES = {
     'default': {
         'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache',
         'LOCATION': os.getenv("CACHE_DIR", "/tmp/portfolio-cache"),
+        'OPTIONS': {'MAX_ENTRIES': 20000},
     }
 }
 
