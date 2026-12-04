@@ -12,7 +12,9 @@ Sources:
 Idempotency: each chunk's content_hash = sha256(source_url + chunk).
 Unchanged chunks are skipped (no re-embed, no API spend). Chunks whose
 source no longer produces them are deleted. The curation flag
-(is_embedded) set in the admin is preserved across re-ingests.
+(is_embedded) set in the admin is preserved across re-ingests while the
+chunk's text is unchanged. Editing a page changes its chunks' hashes, so
+the new chunks start included and need curating again.
 """
 
 from __future__ import annotations
