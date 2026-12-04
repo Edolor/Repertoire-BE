@@ -100,6 +100,10 @@ def message(request):
         return JsonResponse({"error": "assistant_paused"}, status=503)
     if not llm_configured():
         return _unavailable()
+    # JSON only. A form or text/plain post is a "simple" cross-site request
+    # that CORS does not stop, so another page could spend a visitor's quota.
+    if request.content_type != "application/json":
+        return JsonResponse({"error": "unsupported_media_type"}, status=415)
 
     ok, retry = ratelimit.check(request)
     if not ok:

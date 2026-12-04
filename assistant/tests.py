@@ -131,6 +131,21 @@ class EndpointTests(TestCase):
         self.assertEqual(second.status_code, 503)
         self.assertEqual(second.json(), {"error": "assistant_paused"})
 
+    @override_settings(ASSISTANT_RATE_BURST="1/min", ASSISTANT_USE_CLASSIFIER=False)
+    def test_non_json_post_is_refused_without_using_quota(self):
+        plain = self.c.post(
+            "/assistant/message/",
+            data=json.dumps({"message": "what does he build?"}),
+            content_type="text/plain",
+        )
+        self.assertEqual(plain.status_code, 415)
+        resp = self.c.post(
+            "/assistant/message/",
+            data=json.dumps({"message": "what does he build?"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+
     def test_budget_survives_a_cull_of_rate_limit_keys(self):
         import time
 
