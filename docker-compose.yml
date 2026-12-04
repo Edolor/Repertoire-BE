@@ -29,8 +29,10 @@ services:
   # only: `expose`, never `ports`.
   llm-gateway:
     build: ./llm_gateway
-    env_file:
-      - .env  # GOOGLE_API_KEY; without it the gateway starts and answers 503
+    # Only the model key, not the rest of .env. Without it the gateway
+    # starts and answers 503.
+    environment:
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
     expose:
       - "8800"
     networks:
