@@ -77,7 +77,7 @@ class ContactTestCase(APITestCase):
     def test_rejects_links_and_line_breaks_in_name(self):
         for name in ["Win money at http://spam.example", "visit spam.xyz now",
                      "John\nBuy now", "www.example.org", "bit.ly/x", "evil.co",
-                     "Call 555 0100", "John\u2028Buy", "a@b"]:
+                     "John\u2028Buy", "a@b", "spam.click/x", "x:y"]:
             data = {**self.data, "name": name}
             response = self.client.post(reverse("contact:create"), data)
             self.assertEqual(response.status_code, 400, name)
@@ -85,7 +85,9 @@ class ContactTestCase(APITestCase):
         self.assertEqual(len(mail.outbox), 0)
 
     def test_accepts_ordinary_names(self):
-        for name in ["Dr. Ana Ruiz", "Zoë O'Neil", "李雷", "Jean-Luc Picard", "J. R. R. Tolkien", "Nguyễn Văn A"]:
+        for name in ["Dr. Ana Ruiz", "Zoë O'Neil", "李雷", "Jean-Luc Picard", "J. R. R. Tolkien", "Nguyễn Văn A",
+                     "St.John Smith", "Ernst & Young", "Jane Doe (Acme)", "Smith 3rd",
+                     "Ana\u00a0Ruiz", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"]:
             cache.clear()
             response = self.client.post(reverse("contact:create"), {**self.data, "name": name})
             self.assertEqual(response.status_code, 201, name)

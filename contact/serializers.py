@@ -6,19 +6,25 @@ from rest_framework import serializers
 from .models import Contact
 
 # The sender's name goes into the automatic reply, so it may only look like
-# a name: letters, spaces and the punctuation names use. That keeps links
-# and spam text out of mail sent from this address.
-_NAME_PUNCTUATION = set(" .'\u2019-,")
-_DOMAIN_LIKE = re.compile(r"\w\.\w{2,}")
+# a name (or a name and company): letters, digits, spaces and the punctuation
+# names use. No slashes, colons or @, and nothing shaped like a domain, so a
+# link can't ride along in mail sent from this address.
+_NAME_PUNCTUATION = set(".,'&()-`\u00b4\u2019\u2010\u2011")
+_JOINERS = {"\u200c", "\u200d"}  # used inside Persian and Indic names
+_DOMAIN_LIKE = re.compile(r"[A-Za-z0-9-]+\.[a-z]{2,}\b")
 
 
 def _looks_like_a_name(value):
     if _DOMAIN_LIKE.search(value):
         return False
-    return all(
-        ch in _NAME_PUNCTUATION or unicodedata.category(ch)[0] in ("L", "M")
-        for ch in value
-    )
+    for ch in value:
+        kind = unicodedata.category(ch)
+        if kind[0] in ("L", "M", "N") or kind == "Zs":
+            continue
+        if ch in _NAME_PUNCTUATION or ch in _JOINERS:
+            continue
+        return False
+    return True
 
 
 class CreateContactMSG(serializers.ModelSerializer):

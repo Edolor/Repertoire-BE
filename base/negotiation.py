@@ -1,3 +1,4 @@
+from rest_framework.exceptions import NotAcceptable
 from rest_framework.negotiation import DefaultContentNegotiation
 
 
@@ -11,5 +12,5 @@ class AlwaysJSON(DefaultContentNegotiation):
     def select_renderer(self, request, renderers, format_suffix=None):
         try:
             return super().select_renderer(request, renderers, format_suffix)
-        except Exception:
+        except NotAcceptable:
             return (renderers[0], renderers[0].media_type)
