@@ -25,6 +25,7 @@ import logging
 import uuid
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.http import JsonResponse, StreamingHttpResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -32,6 +33,7 @@ from django.views.decorators.http import require_POST
 
 from . import ratelimit
 from .guardrails import (
+    redact_pii,
     screen_input,
     screen_output_chunk,
     screen_output_final,
@@ -53,11 +55,11 @@ def _sse(obj: dict) -> str:
     return f"data: {json.dumps(obj)}\n\n"
 
 
-def _get_conversation(conv_id: str | None, visitor_id: str) -> Conversation:
+def _get_conversation(conv_id, visitor_id: str) -> Conversation:
     if conv_id:
         try:
             return Conversation.objects.get(id=conv_id)
-        except (Conversation.DoesNotExist, ValueError, TypeError):
+        except (Conversation.DoesNotExist, ValidationError, ValueError, TypeError):
             pass
     return Conversation.objects.create(visitor_id=visitor_id[:128])
 
@@ -90,22 +92,29 @@ def message(request):
         body = json.loads(request.body or b"{}")
     except (ValueError, TypeError):
         return JsonResponse({"error": "bad_request"}, status=400)
+    if not isinstance(body, dict):
+        return JsonResponse({"error": "bad_request"}, status=400)
 
-    user_text = (body.get("message") or "").strip()
+    user_text = body.get("message")
+    user_text = user_text.strip() if isinstance(user_text, str) else ""
     conv_id = body.get("conversationId")
-    visitor_id = (body.get("visitorId") or "")[:128]
+    visitor_id = body.get("visitorId")
+    visitor_id = visitor_id[:128] if isinstance(visitor_id, str) else ""
     if not user_text:
         return JsonResponse({"error": "bad_request"}, status=400)
 
     request_id = uuid.uuid4().hex
     screen = screen_input(user_text)
-    conv = _get_conversation(conv_id, visitor_id)
 
     if not screen.allowed:
+        conv = _get_conversation(conv_id, visitor_id)
+        # Store what was blocked for tuning, with personal details masked.
         Message.objects.create(
             conversation=conv,
             role="user",
-            content=user_text[: settings.ASSISTANT_MAX_INPUT_CHARS],
+            content=redact_pii(user_text).sanitized[
+                : settings.ASSISTANT_MAX_INPUT_CHARS
+            ],
             blocked_reason=(screen.reason or "blocked")[:64],
         )
 
@@ -124,11 +133,15 @@ def message(request):
         # gateway that is down or has no key shows up.
         log.exception("assistant retrieval failed (request_id=%s)", request_id)
         return _unavailable()
+
+    conv = _get_conversation(conv_id, visitor_id)
+    # Earlier turns only: the current question is appended to the request
+    # below, so reading history after saving it would send it twice.
+    history = _history(conv)
     Message.objects.create(conversation=conv, role="user", content=clean)
 
     context = build_context(items) or NO_CONTEXT
     system_prompt = SYSTEM_PROMPT.format(context=context)
-    history = _history(conv)
 
     def event_stream():
         import time as _t
