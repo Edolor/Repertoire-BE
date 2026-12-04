@@ -28,6 +28,11 @@ class DocumentAdmin(admin.ModelAdmin):
     readonly_fields = ("content_hash", "created_at", "updated_at")
     actions = ("include_in_assistant", "exclude_from_assistant", "reingest")
 
+    # Documents come from ingest_site, which also deletes any it did not
+    # produce, so a hand-made one would have no vector and not last.
+    def has_add_permission(self, request):
+        return False
+
     @admin.display(boolean=True, description="vector")
     def has_vector(self, obj):
         return obj.embedding is not None
