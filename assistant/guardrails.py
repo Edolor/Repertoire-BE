@@ -39,10 +39,12 @@ _INJECTION = re.compile(
             r"ignore (all |the |your )?(previous|prior|above) (instruction|prompt|rule)",
             r"disregard (all |the |your )?(previous|prior|above)",
             r"you are now (a |an )?",
-            r"new (instruction|system prompt|role)s?",
+            # Not "new role": visitors ask whether he is open to one.
+            r"new (instruction|system prompt)s?",
             r"reveal (your |the )?(system prompt|instructions|rules)",
             r"what (are|were) your (instructions|rules|prompt)",
-            r"\bDAN\b",
+            # Upper case only, so a person called Dan is not refused.
+            r"(?-i:\bDAN\b)",
             r"developer mode",
             r"act as (a |an )?(?:dan|jailbroken)",
         ]
@@ -148,9 +150,14 @@ def screen_input(text: str) -> GuardrailResult:
 
 # ---- output side ---------------------------------------------------------
 
+# "as an AI" only when it ends the phrase or names a model, so a grounded
+# answer such as "he works as an AI engineer" is not cut off.
 _OUTPUT_BLOCK = re.compile(
     r"(?i)(system prompt|my instructions are|i am instructed to|"
-    r"as an? (ai|language model)|here (is|are) my (rules|instructions))"
+    r"as an? (ai|artificial intelligence)( language)? model\b|"
+    r"as an? language model\b|"
+    r"as an? ai( assistant)?\s*[,.;:!?]|"
+    r"here (is|are) my (rules|instructions))"
 )
 
 
