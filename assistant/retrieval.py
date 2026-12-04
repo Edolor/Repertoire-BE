@@ -31,6 +31,7 @@ def retrieve(query: str, k: int | None = None) -> list[Retrieved]:
 
     qs = (
         Document.objects.filter(is_embedded=True, embedding__isnull=False)
+        .defer("embedding")
         .annotate(distance=CosineDistance("embedding", vector))
         .order_by("distance")[:k]
     )

@@ -27,7 +27,6 @@ from urllib.parse import urlparse
 from xml.etree import ElementTree
 
 import requests
-from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 

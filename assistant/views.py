@@ -22,13 +22,13 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import uuid
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db.models import F
 from django.http import JsonResponse, StreamingHttpResponse
-from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
@@ -161,9 +161,7 @@ def message(request):
     system_prompt = SYSTEM_PROMPT.format(context=context)
 
     def event_stream():
-        import time as _t
-
-        t0 = _t.monotonic()
+        t0 = time.monotonic()
         yield _sse({"conversationId": str(conv.id)})
         if screen.notice:
             yield _sse({"notice": screen.notice})
@@ -226,7 +224,7 @@ def message(request):
                     "done": True,
                     "outputTokens": out_tok or None,
                     "inputTokens": in_tok or None,
-                    "ms": int((_t.monotonic() - t0) * 1000),
+                    "ms": int((time.monotonic() - t0) * 1000),
                 }
             )
         except Exception:
