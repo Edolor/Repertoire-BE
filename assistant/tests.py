@@ -315,3 +315,51 @@ class IngestTests(TestCase):
         ):
             call_command("ingest_site", stdout=StringIO(), stderr=StringIO())
         self.assertTrue(Document.objects.filter(content_hash="page-chunk").exists())
+
+    def test_empty_or_partial_sitemap_keeps_existing_chunks(self):
+        from io import StringIO
+        from unittest import mock
+
+        from django.core.management import call_command
+
+        Document.objects.create(
+            source_url="https://aghoghomena.com/work",
+            chunk="kept",
+            content_hash="page-chunk",
+            embedding=[0.01] * 768,
+        )
+        ns = 'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'
+        bodies = [
+            f"<urlset {ns}></urlset>",
+            f"<sitemapindex {ns}><sitemap><loc>https://aghoghomena.com/a.xml</loc>"
+            f"</sitemap></sitemapindex>",
+        ]
+        for xml in bodies:
+            reply = mock.Mock(content=xml.encode(), raise_for_status=lambda: None)
+            with mock.patch(
+                "assistant.management.commands.ingest_site.requests.get",
+                return_value=reply,
+            ) as get:
+                call_command("ingest_site", stdout=StringIO(), stderr=StringIO())
+            self.assertEqual(get.call_count, 1, xml)
+            self.assertTrue(
+                Document.objects.filter(content_hash="page-chunk").exists(), xml
+            )
+
+    def test_off_site_sitemap_entries_are_not_fetched(self):
+        from io import StringIO
+        from unittest import mock
+
+        from django.core.management import call_command
+
+        xml = (
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            "<url><loc>http://llm-gateway:8800/health</loc></url></urlset>"
+        )
+        reply = mock.Mock(content=xml.encode(), raise_for_status=lambda: None)
+        with mock.patch(
+            "assistant.management.commands.ingest_site.requests.get",
+            return_value=reply,
+        ) as get:
+            call_command("ingest_site", stdout=StringIO(), stderr=StringIO())
+        self.assertEqual(get.call_count, 1)

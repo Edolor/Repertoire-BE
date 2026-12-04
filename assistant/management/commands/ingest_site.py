@@ -36,6 +36,7 @@ from assistant.models import Document
 
 SITE = "https://aghoghomena.com"
 SITEMAP = f"{SITE}/sitemap.xml"
+SITE_HOSTS = {"aghoghomena.com", "www.aghoghomena.com"}
 CHUNK_CHARS = 1500
 OVERLAP = 200
 SKIP_PATH = re.compile(r"\.(xml|json|png|jpg|svg|ico|pdf)$", re.I)
@@ -116,10 +117,20 @@ class Command(BaseCommand):
             for loc in root.iter():
                 if loc.tag.endswith("loc") and loc.text:
                     u = loc.text.strip()
-                    if not SKIP_PATH.search(urlparse(u).path):
+                    parts = urlparse(u)
+                    if parts.hostname not in SITE_HOSTS:
+                        self.stderr.write(f"  skip off-site {u}")
+                    elif parts.path.lower().endswith(".xml"):
+                        # A nested sitemap is not read, so its pages are
+                        # unseen rather than gone.
+                        self.stderr.write(f"  skip nested sitemap {u}")
+                        self.fetch_failed = True
+                    elif not SKIP_PATH.search(parts.path):
                         urls.append(u)
         except ElementTree.ParseError as exc:
             self.stderr.write(f"sitemap parse failed: {exc}")
+            self.fetch_failed = True
+        if not urls:
             self.fetch_failed = True
         return sorted(set(urls))
 
