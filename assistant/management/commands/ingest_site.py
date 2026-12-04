@@ -28,10 +28,10 @@ from xml.etree import ElementTree
 
 import requests
 from django.conf import settings
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
-from assistant.llm import get_llm_client
+from assistant.llm import LLMUnavailable, get_llm_client
 from assistant.models import Document
 
 SITE = "https://aghoghomena.com"
@@ -198,12 +198,18 @@ class Command(BaseCommand):
         }
         self.stdout.write(f"snapshot: {json.dumps(snapshot)}")
 
+        # Fail before the crawl, not after it, when no model is set up. A
+        # dry run embeds nothing and needs none.
+        try:
+            client = None if dry else get_llm_client()
+        except LLMUnavailable as exc:
+            raise CommandError(str(exc)) from exc
+
         self.fetch_failed = False
         records = list(self._page_records(opts["limit"]))
         records += list(self._orm_records())
         self.stdout.write(f"collected {len(records)} chunk(s)")
 
-        client = get_llm_client()
         seen: set[str] = set()
         created = skipped = embedded = 0
 

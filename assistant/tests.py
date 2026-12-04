@@ -425,3 +425,18 @@ class IngestTests(TestCase):
         ) as get:
             call_command("ingest_site", stdout=StringIO(), stderr=StringIO())
         self.assertEqual(get.call_count, 1)
+
+    @override_settings(ASSISTANT_LLM="", GOOGLE_API_KEY="")
+    def test_no_model_fails_before_the_crawl(self):
+        from io import StringIO
+        from unittest import mock
+
+        from django.core.management import CommandError, call_command
+
+        reset_llm_client()
+        with mock.patch(
+            "assistant.management.commands.ingest_site.requests.get"
+        ) as get:
+            with self.assertRaises(CommandError):
+                call_command("ingest_site", stdout=StringIO(), stderr=StringIO())
+        get.assert_not_called()
