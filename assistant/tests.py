@@ -504,3 +504,26 @@ class IngestTests(TestCase):
             with self.assertRaises(CommandError):
                 call_command("ingest_site", stdout=StringIO(), stderr=StringIO())
         get.assert_not_called()
+
+
+class AdminTests(TestCase):
+    def test_only_the_curation_switch_is_editable(self):
+        from django.contrib.auth import get_user_model
+
+        user = get_user_model().objects.create_superuser(
+            email="admin@example.test", password="unused-in-this-test"
+        )
+        self.client.force_login(user)
+        doc = Document.objects.create(
+            source_url="https://aghoghomena.com/work",
+            chunk="site text",
+            content_hash="admin-doc",
+            embedding=[0.01] * 768,
+        )
+        url = f"/admin/GbxdJqi93laTCPC/assistant/document/{doc.pk}/change/"
+        resp = self.client.post(url, {"chunk": "edited", "_save": "Save"})
+        self.assertEqual(resp.status_code, 302)
+        doc.refresh_from_db()
+        self.assertEqual(doc.chunk, "site text")
+        self.assertFalse(doc.is_embedded)
+        self.assertIsNotNone(doc.embedding)
