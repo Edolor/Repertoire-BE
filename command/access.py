@@ -23,19 +23,34 @@ class AccessIdentity:
 _client = None
 
 
+def team_domain() -> str:
+    """The Access team domain as a bare host.
+
+    The setting is often pasted as a URL. A scheme or trailing slash would
+    break both the certs URL and the issuer check, so they are dropped here.
+    Empty still means not configured.
+    """
+    value = settings.CF_ACCESS_TEAM_DOMAIN.strip()
+    for scheme in ("https://", "http://"):
+        if value.lower().startswith(scheme):
+            value = value[len(scheme):]
+            break
+    return value.rstrip("/")
+
+
 def _jwk_client():
     # One client per process, so the key set is fetched once and cached
     # rather than on every request. The short timeout keeps a hung certs
     # endpoint from holding a worker thread for long.
     global _client
-    url = f"https://{settings.CF_ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs"
+    url = f"https://{team_domain()}/cdn-cgi/access/certs"
     if _client is None or _client.uri != url:
         _client = jwt.PyJWKClient(url, cache_keys=True, timeout=5)
     return _client
 
 
 def verify_access_jwt(token: str) -> AccessIdentity:
-    team = settings.CF_ACCESS_TEAM_DOMAIN
+    team = team_domain()
     audience = settings.CF_ACCESS_AUD
     if not (team and audience):
         raise AccessDenied("Cloudflare Access is not configured")

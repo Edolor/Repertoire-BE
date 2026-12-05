@@ -107,6 +107,20 @@ class WhoAmITests(ConsoleTestCase):
                 response = self.get_refused(make_token(), status.HTTP_503_SERVICE_UNAVAILABLE)
                 self.assertIn("console not configured", response.content.decode())
 
+    def test_team_domain_with_scheme_or_slash_200(self):
+        # The issuer check still matches when the setting is pasted as a URL.
+        for team in ("https://t.cloudflareaccess.com/", "http://t.cloudflareaccess.com",
+                     "t.cloudflareaccess.com//"):
+            with self.subTest(team=team), override_settings(CF_ACCESS_TEAM_DOMAIN=team):
+                response = self.get(make_token())
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_team_domain_of_only_a_scheme_503(self):
+        for team in ("https://", "http:///"):
+            with self.subTest(team=team), override_settings(CF_ACCESS_TEAM_DOMAIN=team):
+                response = self.get_refused(make_token(), status.HTTP_503_SERVICE_UNAVAILABLE)
+                self.assertIn("console not configured", response.content.decode())
+
     @dev_settings
     def test_dev_email_used_when_debug(self):
         response = self.get()
@@ -138,3 +152,12 @@ class JWKClientTests(SimpleTestCase):
         client = access._jwk_client()
         self.assertEqual(client.uri, "https://t.cloudflareaccess.com/cdn-cgi/access/certs")
         self.assertEqual(client.timeout, 5)
+
+    def test_client_url_ignores_a_scheme_or_trailing_slash(self):
+        for team in ("https://t.cloudflareaccess.com/", "HTTPS://t.cloudflareaccess.com",
+                     "http://t.cloudflareaccess.com//"):
+            with self.subTest(team=team), override_settings(CF_ACCESS_TEAM_DOMAIN=team):
+                self.assertEqual(
+                    access._jwk_client().uri,
+                    "https://t.cloudflareaccess.com/cdn-cgi/access/certs",
+                )

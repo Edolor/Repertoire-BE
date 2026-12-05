@@ -6,7 +6,7 @@ from rest_framework import status
 from rest_framework.authentication import BaseAuthentication
 from rest_framework.exceptions import APIException, AuthenticationFailed
 
-from .access import AccessDenied, AccessIdentity, verify_access_jwt
+from .access import AccessDenied, AccessIdentity, team_domain, verify_access_jwt
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +35,7 @@ class CloudflareAccessAuthentication(BaseAuthentication):
 
         # Refuse outright rather than fall open when production is missing
         # its Access settings.
-        if not (settings.CF_ACCESS_TEAM_DOMAIN and settings.CF_ACCESS_AUD):
+        if not (team_domain() and settings.CF_ACCESS_AUD):
             raise ConsoleNotConfigured()
 
         token = request.META.get(self.header)
