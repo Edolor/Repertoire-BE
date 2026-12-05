@@ -247,6 +247,8 @@ rm /tmp/restore.json
 
 Download it outside the app directory so it never ends up in a build, and delete both copies afterwards: the dump holds password hashes and contact emails. `loaddata` overwrites every row that has the same id as one in the dump; rows the dump does not contain are left as they are. The assistant's tables are not in the dump, so run `python manage.py ingest_site` afterwards to bring its documents back.
 
+Rolling back the console's two migrations (`migrate command zero` and `migrate contact 0001`) deletes every message's read flag and the whole console audit log, so take a dump first if you want them back.
+
 ## Contributing
 
 Contributions are welcome! Please fork this repository, make your changes, and submit a pull request.
