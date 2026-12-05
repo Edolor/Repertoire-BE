@@ -38,6 +38,9 @@ def notify_about_changed() -> bool:
             json={"path": "/about"},
             headers={"x-revalidate-secret": secret},
             timeout=TIMEOUT_SECONDS,
+            # requests keeps custom headers on a redirect, so following one
+            # would hand the secret to wherever it points.
+            allow_redirects=False,
         )
     except Exception as exc:
         # Broad on purpose: a bad URL raises ValueError-style errors, not
@@ -45,6 +48,12 @@ def notify_about_changed() -> bool:
         logger.warning("About not refreshed: %s: %s", type(exc).__name__, exc)
         return False
 
+    if 300 <= response.status_code < 400:
+        logger.warning(
+            "About not refreshed: site answered %s, redirect not followed",
+            response.status_code,
+        )
+        return False
     if not 200 <= response.status_code < 300:
         logger.warning("About not refreshed: site answered %s", response.status_code)
         return False

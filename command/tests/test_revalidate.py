@@ -37,6 +37,7 @@ class NotifyAboutChangedTests(SimpleTestCase):
             json={"path": "/about"},
             headers={"x-revalidate-secret": SECRET},
             timeout=3,
+            allow_redirects=False,
         )
 
     def test_revalidate_non_2xx_false(self):
@@ -84,6 +85,33 @@ class NotifyAboutChangedTests(SimpleTestCase):
                 self.assertEqual(logs.records[0].levelname, "WARNING")
                 # The shared secret never ends up in the log.
                 self.assertNotIn(SECRET, logs.output[0])
+
+    def test_redirect_not_followed(self):
+        # Faked below the session, so requests would really follow a redirect
+        # (and carry the secret header to the new host) if it were allowed to.
+        for code in (301, 308):
+            sent = []
+
+            def send(adapter, request, **kwargs):
+                sent.append(request)
+                response = requests.Response()
+                response.status_code = code if len(sent) == 1 else 200
+                response.headers["Location"] = "https://elsewhere.test/catch"
+                response.url = request.url
+                response.request = request
+                response._content = b""
+                response._content_consumed = True
+                return response
+
+            with self.subTest(code=code), mock.patch(
+                "requests.adapters.HTTPAdapter.send", autospec=True, side_effect=send
+            ):
+                with self.assertLogs("command.revalidate", "WARNING") as logs:
+                    self.assertIs(notify_about_changed(), False)
+                self.assertEqual([r.url for r in sent], [SITE_URL])
+                [line] = logs.output
+                self.assertIn(str(code), line)
+                self.assertNotIn(SECRET, line)
 
     def test_unexpected_error_still_false(self):
         boom = mock.patch(
