@@ -20,8 +20,18 @@ def _plain(value):
     return value
 
 
+# Models whose snapshots keep only the listed fields. A contact message is
+# the visitor's own words and address: once deleted it must not live on in
+# the log, so only its id and timestamps are kept.
+SNAPSHOT_FIELDS = {
+    "contact.contact": ["id", "created", "read_at"],
+}
+
+
 def snapshot(instance):
-    return {name: _plain(value) for name, value in model_to_dict(instance).items()}
+    fields = SNAPSHOT_FIELDS.get(instance._meta.label_lower)
+    data = model_to_dict(instance, fields=fields)
+    return {name: _plain(value) for name, value in data.items()}
 
 
 def record(request, action, instance, before):

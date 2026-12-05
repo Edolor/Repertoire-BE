@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 
 from django.utils import timezone
@@ -99,7 +100,7 @@ class ContactAPITests(DevConsoleTestCase):
         self.assertEqual(entry.model, "contact.contact")
         self.assertEqual(entry.object_id, str(older.pk))
         self.assertEqual(entry.actor_email, OWNER_EMAIL)
-        self.assertEqual(entry.before["email"], "older@example.com")
+        self.assertEqual(entry.before["id"], str(older.pk))
         self.assertIsNone(entry.after)
 
     def test_contact_create_not_allowed_405(self):
@@ -120,3 +121,21 @@ class ContactAPITests(DevConsoleTestCase):
         )
         older.refresh_from_db()
         self.assertIsNone(older.read_at)
+
+    def test_contact_audit_keeps_no_visitor_details(self):
+        older, _ = make_contacts()
+        detail = f"{CONTACTS}{older.pk}/"
+        self.client.patch(detail, {"read": True}, format="json")
+        self.client.delete(detail)
+        entries = list(AuditEntry.objects.all())
+        self.assertEqual(sorted(e.action for e in entries), ["delete", "update"])
+        for entry in entries:
+            for snap in (entry.before, entry.after):
+                if snap is not None:
+                    self.assertLessEqual(set(snap), {"id", "created", "read_at"})
+        stored = json.dumps([[e.before, e.after] for e in entries])
+        for detail_text in ("Older", "older@example.com", "First", "198.51.100.7"):
+            with self.subTest(detail=detail_text):
+                self.assertNotIn(detail_text, stored)
+        # The message itself is gone from the database.
+        self.assertFalse(Contact.objects.filter(pk=older.pk).exists())
