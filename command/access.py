@@ -64,6 +64,9 @@ def verify_access_jwt(token: str) -> AccessIdentity:
             audience=audience,
             issuer=f"https://{team}",
             options={"require": ["exp", "email", "sub"]},
+            # Cloudflare's clock and ours can differ by a few seconds. With no
+            # leeway, a token issued "in the future" by that much is refused.
+            leeway=30,
         )
     except jwt.PyJWTError as exc:
         raise AccessDenied(str(exc)) from exc

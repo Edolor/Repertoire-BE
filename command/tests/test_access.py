@@ -54,6 +54,16 @@ class WhoAmITests(ConsoleTestCase):
     def test_expired_401(self):
         self.assertRefused(make_token(exp_delta=-60))
 
+    def test_small_clock_skew_200(self):
+        # Cloudflare's clock running a few seconds ahead of ours must not
+        # lock the owner out.
+        response = self.get(make_token(issued_delta=10))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_leeway_does_not_save_an_expired_token(self):
+        self.assertRefused(make_token(exp_delta=-60))
+        self.assertRefused(make_token(issued_delta=120))
+
     def test_wrong_audience_401(self):
         self.assertRefused(make_token(aud="someone-elses-app"))
 

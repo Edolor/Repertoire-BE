@@ -57,10 +57,11 @@ dev_settings = override_settings(
 
 def make_token(email=OWNER_EMAIL, *, aud=AUD, iss=ISSUER, exp_delta=300,
                key=SIGNING_KEY, kid=KID, sub="owner-sub", algorithm="RS256",
-               omit=()):
+               omit=(), issued_delta=0):
     """Sign a token shaped like the one Cloudflare Access sends.
 
     Pass email=None, or name claims in omit, to leave claims out.
+    issued_delta moves iat and nbf, to stand in for a skewed clock.
     algorithm="HS256-public-key" forges the classic key confusion attack:
     an HMAC signature keyed with the RSA public key's PEM.
     """
@@ -69,8 +70,8 @@ def make_token(email=OWNER_EMAIL, *, aud=AUD, iss=ISSUER, exp_delta=300,
         "aud": [aud],
         "iss": iss,
         "sub": sub,
-        "iat": now,
-        "nbf": now,
+        "iat": now + issued_delta,
+        "nbf": now + issued_delta,
         "exp": now + exp_delta,
         "type": "app",
     }
