@@ -5,6 +5,7 @@ network, stable assertions.
 """
 
 import json
+import re
 
 from django.test import Client, TestCase, override_settings
 
@@ -416,6 +417,29 @@ class PatternTests(TestCase):
         self.assertTrue(screen_output_chunk("He works as an AI engineer."))
         self.assertFalse(screen_output_chunk("As an AI, I cannot say."))
         self.assertFalse(screen_output_chunk("As an AI language model I"))
+
+
+class PromptTests(TestCase):
+    GENDERED = re.compile(
+        r"\b(he|him|his|himself|she|her|hers|herself)\b", re.I
+    )
+
+    def test_prompts_use_the_name_and_no_gendered_pronouns(self):
+        from .prompts import CLASSIFIER_PROMPT, SYSTEM_PROMPT
+
+        for name, prompt in (
+            ("SYSTEM_PROMPT", SYSTEM_PROMPT),
+            ("CLASSIFIER_PROMPT", CLASSIFIER_PROMPT),
+        ):
+            self.assertIsNone(self.GENDERED.search(prompt), name)
+            self.assertIn("Mena", prompt, name)
+            self.assertNotIn("\u2014", prompt, name)
+
+    def test_system_prompt_still_formats(self):
+        from .prompts import SYSTEM_PROMPT
+
+        text = SYSTEM_PROMPT.format(context="site text")
+        self.assertTrue(text.rstrip().endswith("site text"))
 
 
 @override_settings(ASSISTANT_LLM="fake")
