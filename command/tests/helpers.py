@@ -5,10 +5,15 @@ The JWKS client is swapped for a real PyJWKClient that reads its key set
 from memory, so the kid lookup and RS256 check still run for real and
 nothing goes over the network.
 """
+import base64
+import hashlib
+import hmac
+import json
 import time
 from unittest import mock
 
 import jwt
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from django.test import override_settings
 from jwt.algorithms import RSAAlgorithm
@@ -51,10 +56,13 @@ dev_settings = override_settings(
 
 
 def make_token(email=OWNER_EMAIL, *, aud=AUD, iss=ISSUER, exp_delta=300,
-               key=SIGNING_KEY, kid=KID, sub="owner-sub", algorithm="RS256"):
+               key=SIGNING_KEY, kid=KID, sub="owner-sub", algorithm="RS256",
+               omit=()):
     """Sign a token shaped like the one Cloudflare Access sends.
 
-    Pass email=None to leave the claim out.
+    Pass email=None, or name claims in omit, to leave claims out.
+    algorithm="HS256-public-key" forges the classic key confusion attack:
+    an HMAC signature keyed with the RSA public key's PEM.
     """
     now = int(time.time())
     claims = {
@@ -68,9 +76,29 @@ def make_token(email=OWNER_EMAIL, *, aud=AUD, iss=ISSUER, exp_delta=300,
     }
     if email is not None:
         claims["email"] = email
+    for name in omit:
+        claims.pop(name, None)
+    headers = {"kid": kid}
     if algorithm == "none":
         key = None
-    return jwt.encode(claims, key, algorithm=algorithm, headers={"kid": kid})
+    if algorithm == "HS256-public-key":
+        return _forge_hs256(claims, headers)
+    return jwt.encode(claims, key, algorithm=algorithm, headers=headers)
+
+
+def _forge_hs256(claims, headers):
+    # PyJWT refuses to use a PEM as an HMAC secret, so sign by hand.
+    def b64(data):
+        return base64.urlsafe_b64encode(data).rstrip(b"=")
+
+    secret = SIGNING_KEY.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    header = b64(json.dumps({"alg": "HS256", "typ": "JWT", **headers}).encode())
+    payload = b64(json.dumps(claims).encode())
+    signing_input = header + b"." + payload
+    signature = b64(hmac.new(secret, signing_input, hashlib.sha256).digest())
+    return (signing_input + b"." + signature).decode()
 
 
 def fake_jwk_client():

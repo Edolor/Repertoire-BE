@@ -61,6 +61,27 @@ class WhoAmITests(ConsoleTestCase):
     def test_token_without_email_401(self):
         self.assertRefused(make_token(email=None))
 
+    def test_token_without_expiry_401(self):
+        self.assertRefused(make_token(omit=("exp",)))
+
+    def test_token_without_subject_401(self):
+        self.assertRefused(make_token(omit=("sub",)))
+
+    def test_unknown_key_id_401(self):
+        self.assertRefused(make_token(kid="not-a-cloudflare-key"))
+
+    def test_hs256_signed_with_public_key_401(self):
+        self.assertRefused(make_token(algorithm="HS256-public-key"))
+
+    def test_refusal_logs_reason_but_not_token(self):
+        token = make_token(key=OTHER_KEY)
+        with self.assertLogs("command.authentication", "INFO") as logs:
+            self.assertRefused(token)
+        output = "\n".join(logs.output)
+        self.assertIn("console sign-in refused: Signature verification failed", output)
+        self.assertNotIn(token, output)
+        self.assertNotIn(token.split(".")[2], output)
+
     def test_unknown_email_401(self):
         self.assertRefused(make_token("stranger@example.com"))
 

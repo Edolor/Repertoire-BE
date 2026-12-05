@@ -1,3 +1,5 @@
+import logging
+
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from rest_framework import status
@@ -5,6 +7,8 @@ from rest_framework.authentication import BaseAuthentication
 from rest_framework.exceptions import APIException, AuthenticationFailed
 
 from .access import AccessDenied, AccessIdentity, verify_access_jwt
+
+logger = logging.getLogger(__name__)
 
 
 class ConsoleNotConfigured(APIException):
@@ -39,7 +43,9 @@ class CloudflareAccessAuthentication(BaseAuthentication):
             raise AuthenticationFailed("Cloudflare Access token missing.")
         try:
             identity = verify_access_jwt(token)
-        except AccessDenied:
+        except AccessDenied as exc:
+            # The reason only, never the token itself.
+            logger.info("console sign-in refused: %s", exc)
             raise AuthenticationFailed("Cloudflare Access token rejected.")
         return self._user_for(identity.email), identity
 
