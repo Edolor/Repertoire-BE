@@ -1,8 +1,13 @@
+import logging
+
+from django.db import models
 from django.utils import timezone
 from rest_framework import serializers
 
 from about.models import Experience, Honour
 from contact.models import Contact
+
+logger = logging.getLogger(__name__)
 
 
 # The public About serializers show the type's label; the console works
@@ -14,7 +19,33 @@ class ExperienceSerializer(serializers.ModelSerializer):
         read_only_fields = ["created_at"]
 
 
+class BannerField(serializers.ImageField):
+    """An image field whose URL may be missing.
+
+    The banner lives on Google Drive, and asking the storage for its URL
+    is a live Drive call. If Drive errors, the banner shows as null rather
+    than failing the response: after a write that response is built once
+    the row and its audit entry have committed, and a 500 there would also
+    skip the site refresh.
+    """
+
+    def to_representation(self, value):
+        try:
+            return super().to_representation(value)
+        except Exception as exc:
+            # The type only; a storage error can carry request details.
+            logger.warning("Honour banner URL unavailable: %s", type(exc).__name__)
+            return None
+
+
 class HonourSerializer(serializers.ModelSerializer):
+    # Swapped in for the model's ImageField so the banner keeps the
+    # field's own options (required, validators) from the model.
+    serializer_field_mapping = {
+        **serializers.ModelSerializer.serializer_field_mapping,
+        models.ImageField: BannerField,
+    }
+
     class Meta:
         model = Honour
         fields = "__all__"

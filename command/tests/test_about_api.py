@@ -296,6 +296,62 @@ class HonourAPITests(AboutWriteTestCase):
         gd_storage.exists.assert_not_called()
 
 
+class HonourDriveDownTests(AboutWriteTestCase):
+    """Drive answers an error when asked for the banner's URL.
+
+    The row is still there, so the console lists it with no banner rather
+    than failing the whole page, and a write that has committed still
+    answers 200 and asks the site to refresh.
+    """
+
+    def setUp(self):
+        super().setUp()
+        for patcher in offline_drive():
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        gd_storage.url.side_effect = RuntimeError("drive down")
+        self.honour = Honour.objects.create(banner=STORED_NAME, **honour_payload())
+
+    def test_list_and_detail_show_no_banner(self):
+        for url in (HONOURS, f"{HONOURS}{self.honour.pk}/"):
+            with self.subTest(url=url):
+                with self.assertLogs("command.serializers", "WARNING") as logs:
+                    response = self.client.get(url)
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                body = response.json()
+                row = body[0] if isinstance(body, list) else body
+                self.assertIsNone(row["banner"])
+                self.assertEqual(row["title"], "Cloud Practitioner")
+                [line] = logs.output
+                self.assertIn("RuntimeError", line)
+                self.assertNotIn("drive down", line)
+
+    def test_patch_still_answers_and_refreshes(self):
+        with self.assertLogs("command.serializers", "WARNING"):
+            response = self.client.patch(
+                f"{HONOURS}{self.honour.pk}/", {"title": "Solutions Architect"},
+                format="multipart",
+            )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertIsNone(response.json()["banner"])
+        self.assertIs(response.json()["revalidated"], True)
+        self.assertEqual(AuditEntry.objects.get().action, "update")
+        self.notify.assert_called_once_with()
+
+    def test_create_still_takes_the_upload(self):
+        with self.assertLogs("command.serializers", "WARNING"):
+            response = self.client.post(
+                HONOURS, honour_payload(banner=banner_upload()), format="multipart"
+            )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
+        self.assertIsNone(response.json()["banner"])
+        gd_storage._save.assert_called_once()
+        created = Honour.objects.get(pk=response.json()["id"])
+        self.assertEqual(created.banner.name, STORED_NAME)
+        self.assertEqual(AuditEntry.objects.get().action, "create")
+        self.notify.assert_called_once_with()
+
+
 class RequiresAuthTests(ConsoleTestCase):
     """Production settings and no token: every console route says 401."""
 
