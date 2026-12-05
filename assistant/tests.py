@@ -548,6 +548,12 @@ class PromptTests(TestCase):
             self.assertIn("Mena", prompt, name)
             self.assertNotIn("\u2014", prompt, name)
 
+    def test_prompt_treats_missing_topics_as_not_covered(self):
+        from .prompts import SYSTEM_PROMPT
+
+        # "Mena has not built anything on Salesforce" is a claim nothing supports.
+        self.assertIn("never say Mena has not done something", SYSTEM_PROMPT.replace("\n", " "))
+
     def test_prompt_does_not_cap_answers_at_a_sentence_count(self):
         from .prompts import SYSTEM_PROMPT
 
