@@ -235,17 +235,17 @@ To deploy the backend using AWS or another cloud provider, follow these steps:
 
 ## Restoring from a backup
 
-`scripts/dump_to_s3.sh` writes a JSON dump of the database to `s3://menaportfolio/database/`. It is a backup only: starting the containers runs migrations and never loads it. To restore one, pick the dump and load it by hand on the server:
+`scripts/dump_to_s3.sh` writes a JSON dump of the database to `s3://menaportfolio/database/db_backup.json`, overwriting the same key each time, so that file is always the latest dump. `backup.json` next to it is an older initial snapshot. Either is a backup only: starting the containers runs migrations and never loads them. To restore, load the dump by hand on the server:
 
 ```bash
-aws s3 ls s3://menaportfolio/database/
-aws s3 cp s3://menaportfolio/database/<file> /tmp/restore.json
+aws s3 cp s3://menaportfolio/database/db_backup.json /tmp/restore.json
 sudo docker cp /tmp/restore.json app_backend_1:/home/app/web/restore.json
 sudo docker exec -i app_backend_1 python manage.py loaddata restore.json
 sudo docker exec -i app_backend_1 rm restore.json
+rm /tmp/restore.json
 ```
 
-Download it outside the app directory so it never ends up in a build. `loaddata` overwrites every row that has the same id as one in the dump; rows the dump does not contain are left as they are. The assistant's tables are not in the dump, so run `python manage.py ingest_site` afterwards to bring its documents back.
+Download it outside the app directory so it never ends up in a build, and delete both copies afterwards: the dump holds password hashes and contact emails. `loaddata` overwrites every row that has the same id as one in the dump; rows the dump does not contain are left as they are. The assistant's tables are not in the dump, so run `python manage.py ingest_site` afterwards to bring its documents back.
 
 ## Contributing
 

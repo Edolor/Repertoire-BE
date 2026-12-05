@@ -12,5 +12,5 @@ db_backup.json
 backup.json
 *.key
 *.crt
-.env
+**/.env
 media/
