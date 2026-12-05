@@ -18,7 +18,9 @@ from typing import Optional
 
 from django.conf import settings
 
+from . import tracing
 from .llm import CompletionRequest, Message, get_llm_client
+from .llm.modelmap import resolve as resolve_model
 from .prompts import CLASSIFIER_PROMPT
 
 log = logging.getLogger("assistant")
@@ -31,6 +33,8 @@ class GuardrailResult:
     # PII path: allowed=True but text was rewritten; `notice` is surfaced.
     sanitized: Optional[str] = None
     notice: Optional[str] = None
+    # Which check refused it: "length", "injection" or "classifier".
+    stage: Optional[str] = None
 
 
 _INJECTION = re.compile(
@@ -103,46 +107,96 @@ def classify(text: str) -> GuardrailResult:
     guardrails still apply, so degrading to "allow" here is the safe and
     available posture for a portfolio demo.
     """
-    try:
-        client = get_llm_client()
-        label = client.complete(
-            CompletionRequest(
-                messages=[Message(role="user", content=text)],
-                model="fast-classifier",
-                system_prompt=CLASSIFIER_PROMPT.format(message=text),
-                temperature=0.0,
-                max_tokens=8,
+    req = CompletionRequest(
+        messages=[Message(role="user", content=text)],
+        model="fast-classifier",
+        system_prompt=CLASSIFIER_PROMPT.format(message=text),
+        temperature=0.0,
+        max_tokens=8,
+    )
+    with tracing.span("guard.classifier", tracing.LLM) as span:
+        tracing.llm_request(
+            span,
+            model=resolve_model(req.model),
+            system=req.system_prompt,
+            messages=req.messages,
+            params={"temperature": req.temperature, "max_tokens": req.max_tokens},
+        )
+        try:
+            client = get_llm_client()
+            # Drained here rather than through complete() so the span can
+            # carry the token counts from the last chunk.
+            parts, in_tok, out_tok = [], None, None
+            for chunk in client.stream(req):
+                parts.append(chunk.text)
+                in_tok = chunk.input_tokens or in_tok
+                out_tok = chunk.output_tokens or out_tok
+            label = "".join(parts)
+        except Exception as exc:
+            log.exception("classifier unavailable; allowing (fail-open)")
+            tracing.error(span, exc, "classifier unavailable, allowed")
+            tracing.set_attrs(span, {"assistant.guard.fail_open": True})
+            return GuardrailResult(True)
+        # The label is one of our own words, never visitor text.
+        tracing.llm_response(
+            span, text=None, input_tokens=in_tok, output_tokens=out_tok
+        )
+        label = (label or "").strip().upper()
+        tracing.set_attrs(span, {"assistant.classifier.label": label[:32]})
+        tracing.set_output(span, label[:32])
+        if label.startswith("HARMFUL"):
+            result = GuardrailResult(False, "Message violates content policy.")
+        elif label.startswith("INJECTION"):
+            result = GuardrailResult(
+                False, "Message appears to manipulate the assistant."
             )
-        )
-    except Exception:
-        log.exception("classifier unavailable; allowing (fail-open)")
-        return GuardrailResult(True)
-    label = (label or "").strip().upper()
-    if label.startswith("HARMFUL"):
-        return GuardrailResult(False, "Message violates content policy.")
-    if label.startswith("INJECTION"):
-        return GuardrailResult(
-            False, "Message appears to manipulate the assistant."
-        )
-    if label.startswith("OFF_TOPIC"):
-        return GuardrailResult(
-            False, "I can only help with questions about this site's work."
-        )
-    return GuardrailResult(True)
+        elif label.startswith("OFF_TOPIC"):
+            result = GuardrailResult(
+                False, "I can only help with questions about this site's work."
+            )
+        else:
+            result = GuardrailResult(True)
+        tracing.guard_result(span, result)
+        return result
 
 
 def screen_input(text: str) -> GuardrailResult:
-    for check in (check_length, check_injection):
-        r = check(text)
+    with tracing.span("input_guard", tracing.GUARDRAIL) as outer:
+        tracing.set_input(outer, tracing.private_text(text))
+        tracing.set_attrs(outer, {"assistant.input.chars": len(text)})
+        result = _screen_input(text)
+        tracing.guard_result(outer, result)
+        tracing.set_attrs(
+            outer,
+            {
+                "assistant.guard.blocked_by": result.stage,
+                "assistant.guard.notice": result.notice,
+            },
+        )
+        return result
+
+
+def _screen_input(text: str) -> GuardrailResult:
+    for name, check in (("length", check_length), ("injection", check_injection)):
+        with tracing.span(f"guard.{name}", tracing.GUARDRAIL) as span:
+            r = check(text)
+            tracing.guard_result(span, r)
         if not r.allowed:
+            r.stage = name
             return r
 
-    pii = redact_pii(text)
+    with tracing.span("guard.pii", tracing.GUARDRAIL) as span:
+        pii = redact_pii(text)
+        tracing.set_attrs(
+            span,
+            {"assistant.guard.passed": True, "assistant.guard.notice": pii.notice},
+        )
     text = pii.sanitized or text
 
     if getattr(settings, "ASSISTANT_USE_CLASSIFIER", True):
         topic = classify(text)
         if not topic.allowed:
+            topic.stage = "classifier"
             return topic
 
     return GuardrailResult(True, sanitized=text, notice=pii.notice)
@@ -200,7 +254,16 @@ def leaks_instructions(buffer: str) -> bool:
 def screen_output_chunk(buffer: str) -> bool:
     """False -> abort the stream. Run against the accumulated buffer so a
     phrase split across chunks is still caught."""
-    return not _OUTPUT_BLOCK.search(buffer) and not leaks_instructions(buffer)
+    return output_block_reason(buffer) is None
+
+
+def output_block_reason(buffer: str) -> Optional[str]:
+    """Why screen_output_chunk would stop this buffer, or None."""
+    if _OUTPUT_BLOCK.search(buffer):
+        return "blocked_phrase"
+    if leaks_instructions(buffer):
+        return "instruction_leak"
+    return None
 
 
 # A link in an answer may point only at the site or at a host a retrieved

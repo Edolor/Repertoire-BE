@@ -20,7 +20,9 @@ from django.conf import settings
 from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
 from pgvector.django import CosineDistance
 
+from . import tracing
 from .llm import get_llm_client
+from .llm.modelmap import resolve as resolve_model
 from .models import Document
 
 
@@ -99,14 +101,23 @@ def _lexical_query(text: str) -> SearchQuery | None:
 
 
 def retrieve(query: str, k: int | None = None) -> list[Retrieved]:
-    k = k or settings.ASSISTANT_RETRIEVAL_K
-    vector = (
-        get_llm_client()
-        .embed(
-            without_name(query), model="default-embed", task_type="RETRIEVAL_QUERY"
+    with tracing.span("retrieve", tracing.RETRIEVER) as span:
+        tracing.set_input(span, tracing.private_text(query))
+        items = _retrieve(query, k or settings.ASSISTANT_RETRIEVAL_K)
+        tracing.documents(span, items)
+        return items
+
+
+def _retrieve(query: str, k: int) -> list[Retrieved]:
+    text = without_name(query)
+    with tracing.span("embed_query", tracing.EMBEDDING) as span:
+        tracing.embedding(span, model=resolve_model("default-embed"), text=text)
+        vector = (
+            get_llm_client()
+            .embed(text, model="default-embed", task_type="RETRIEVAL_QUERY")
+            .vector
         )
-        .vector
-    )
+        tracing.set_attrs(span, {"assistant.embedding.dimensions": len(vector)})
     if not vector:
         return []
 

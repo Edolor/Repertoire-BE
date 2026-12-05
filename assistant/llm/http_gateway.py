@@ -12,6 +12,10 @@ Wire format with the gateway is private and simple:
   GET  /models  -> {"models": [...]}
 The gateway is internal-only (compose `expose`, never `ports`), so it
 adds no public origin and no CSP surface.
+
+Every call carries the current trace as a W3C `traceparent` header, so the
+gateway's spans join the request's trace. With tracing off the header is
+simply not sent.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from typing import Iterator
 import requests
 from django.conf import settings
 
+from .. import tracing
 from .base import CompletionChunk, CompletionRequest, EmbedResult, LLMClient
 from .modelmap import resolve as _resolve_model
 
@@ -47,6 +52,7 @@ class HttpLLMClient(LLMClient):
             with requests.post(
                 f"{self._base}/stream",
                 json=payload,
+                headers=tracing.inject_headers(),
                 stream=True,
                 timeout=(5, 120),
             ) as r:
@@ -84,12 +90,21 @@ class HttpLLMClient(LLMClient):
             payload["task_type"] = task_type
             if title:
                 payload["title"] = title
-        r = requests.post(f"{self._base}/embed", json=payload, timeout=(5, 60))
+        r = requests.post(
+            f"{self._base}/embed",
+            json=payload,
+            headers=tracing.inject_headers(),
+            timeout=(5, 60),
+        )
         r.raise_for_status()
         return EmbedResult(vector=r.json().get("vector", []))
 
     def list_models(self) -> list[str]:
-        r = requests.get(f"{self._base}/models", timeout=(5, 30))
+        r = requests.get(
+            f"{self._base}/models",
+            headers=tracing.inject_headers(),
+            timeout=(5, 30),
+        )
         r.raise_for_status()
         return r.json().get("models", [])
 

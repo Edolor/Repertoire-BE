@@ -266,3 +266,14 @@ ASSISTANT_RATE_DAILY = os.getenv("ASSISTANT_RATE_DAILY", "200/day")
 ASSISTANT_DAILY_TOKEN_BUDGET = int(
     os.getenv("ASSISTANT_DAILY_TOKEN_BUDGET", "3000000")
 )
+
+# Tracing (assistant/tracing.py). Spans go out over OTLP/HTTP only when
+# OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is set;
+# ASSISTANT_TRACING=false turns them off even then.
+ASSISTANT_TRACING = os.getenv("ASSISTANT_TRACING", "true") == "true"
+# full, redacted or off. Empty means full with DEBUG on, redacted otherwise.
+ASSISTANT_TRACE_CONTENT = os.getenv("ASSISTANT_TRACE_CONTENT", "")
+# Longest visitor text or answer a redacted span keeps.
+ASSISTANT_TRACE_MAX_CHARS = int(os.getenv("ASSISTANT_TRACE_MAX_CHARS", "500"))
+# Phoenix project the spans land in. The gateway reads the same variable.
+ASSISTANT_TRACE_PROJECT = os.getenv("ASSISTANT_TRACE_PROJECT", "site-assistant")
