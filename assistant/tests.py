@@ -636,6 +636,12 @@ class PromptTests(TestCase):
             self.assertIn("Mena", prompt, name)
             self.assertNotIn("\u2014", prompt, name)
 
+    def test_prompt_keeps_the_public_email_from_being_relabelled(self):
+        from .prompts import SYSTEM_PROMPT
+
+        # Asked for a "personal Gmail", the model called the site address one.
+        self.assertIn("never describe it as any other kind of", " ".join(SYSTEM_PROMPT.split()))
+
     def test_prompt_treats_missing_topics_as_not_covered(self):
         from .prompts import SYSTEM_PROMPT
 
