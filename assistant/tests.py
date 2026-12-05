@@ -741,6 +741,62 @@ class EmbedTaskTypeTests(TestCase):
         self.assertNotIn("title", plain)
 
 
+class HybridRetrievalTests(TestCase):
+    def test_rrf_rewards_agreement_between_rankings(self):
+        from .retrieval import rrf
+
+        fused = rrf([[1, 2, 3], [3, 4, 1]], k=60)
+        self.assertEqual([doc for doc, _ in fused], [1, 3, 2, 4])
+        self.assertAlmostEqual(fused[0][1], 1 / 61 + 1 / 63)
+        # Equal scores keep first-seen order.
+        self.assertEqual([d for d, _ in rrf([[7], [8]])], [7, 8])
+
+    def test_cap_per_source(self):
+        from .retrieval import Retrieved, cap_per_source
+
+        items = [Retrieved(url, "", f"c{i}", 0.1) for i, url in enumerate("aaaabca")]
+        kept = cap_per_source(items, k=5, per_source=3)
+        self.assertEqual([r.chunk for r in kept], ["c0", "c1", "c2", "c4", "c5"])
+        self.assertEqual(len(cap_per_source(items, k=2, per_source=3)), 2)
+
+    @override_settings(ASSISTANT_LLM="fake")
+    def test_exact_words_find_a_passage_the_vector_misses(self):
+        from .llm.fake import FakeClient
+        from .retrieval import retrieve
+
+        reset_llm_client()
+        far = [0.0] * 767 + [1.0]
+        near = [1.0] + [0.0] * 767
+        for i in range(25):
+            Document.objects.create(
+                source_url=f"https://aghoghomena.com/p{i}",
+                chunk=f"filler passage {i}",
+                content_hash=f"f{i}",
+                embedding=near,
+            )
+        Document.objects.create(
+            source_url="https://room.aghoghomena.com/projects/canvas-grader",
+            title="Canvas Grader",
+            chunk="Canvas Grader grades programming submissions.",
+            content_hash="cg",
+            embedding=far,
+        )
+        Document.objects.create(
+            source_url="https://aghoghomena.com/hidden",
+            chunk="Canvas Grader excluded copy.",
+            content_hash="cg-off",
+            embedding=far,
+            is_embedded=False,
+        )
+        with mock.patch.object(
+            FakeClient, "embed", return_value=mock.Mock(vector=near)
+        ):
+            found = retrieve("What is Mena's Canvas Grader?", k=8)
+        urls = [r.source_url for r in found]
+        self.assertIn("https://room.aghoghomena.com/projects/canvas-grader", urls)
+        self.assertNotIn("https://aghoghomena.com/hidden", urls)
+
+
 def _tiny_pdf(text: str) -> bytes:
     """A one-page PDF with `text` in Helvetica, offsets and all."""
     stream = f"BT /F1 12 Tf 20 100 Td ({text}) Tj ET".encode("latin-1")
