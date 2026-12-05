@@ -608,6 +608,23 @@ class ContactScrubTests(TestCase):
 
 
 class ProductNameTests(TestCase):
+    def test_pages_about_mena_name_mena_instead_of_pronouns(self):
+        from .management.commands.ingest_site import is_about_mena, name_for_pronouns
+
+        self.assertEqual(
+            name_for_pronouns("we called him AG, during his time at Cavista. He's the kind of engineer who raises the bar."),
+            "we called Mena AG, during Mena's time at Cavista. Mena's the kind of engineer who raises the bar.",
+        )
+        self.assertEqual(name_for_pronouns("He holds AWS certifications; his team"), "Mena holds AWS certifications; Mena's team")
+        # "the", "these", "hiss" and other words that contain the letters stay as they are
+        self.assertEqual(name_for_pronouns("the hero chose these"), "the hero chose these")
+        self.assertTrue(is_about_mena("https://www.aghoghomena.com"))
+        self.assertTrue(is_about_mena("https://www.aghoghomena.com/about"))
+        self.assertTrue(is_about_mena("https://room.aghoghomena.com/references/brian-harrington"))
+        # Other people's stories keep their pronouns.
+        self.assertFalse(is_about_mena("https://www.aghoghomena.com/writing/pst2025-industry-summit"))
+        self.assertFalse(is_about_mena("https://www.aghoghomena.com/writing/one-agent-five-frameworks"))
+
     def test_the_internal_product_name_never_reaches_the_index(self):
         from .management.commands.ingest_site import scrub
 

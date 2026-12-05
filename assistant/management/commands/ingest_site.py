@@ -107,6 +107,28 @@ def scrub(text: str) -> str:
     return PRODUCT_NAME.sub("the agentic desktop app", scrub_contact(text))
 
 
+# The home page, the About page and the reference cards are about Mena and
+# call Mena "he". Mena asked to be named instead, and the model copies what
+# it reads, so in these sources (and only these: other posts tell other
+# people's stories) the pronouns become the name before indexing. Visitors
+# who open a source still see the original wording.
+_ABOUT_MENA_PATHS = {"", "/", "/about", "/about/"}
+_PRONOUN = re.compile(r"\b(he's|he|him|himself|his)\b", re.IGNORECASE)
+_PRONOUN_NAME = {"he's": "Mena's", "he": "Mena", "him": "Mena", "himself": "Mena", "his": "Mena's"}
+
+
+def is_about_mena(url: str) -> bool:
+    parts = urlparse(url)
+    host = parts.netloc.lower()
+    if host == ROOM_HOST:
+        return parts.path.startswith("/references/")
+    return host in {"aghoghomena.com", "www.aghoghomena.com"} and parts.path in _ABOUT_MENA_PATHS
+
+
+def name_for_pronouns(text: str) -> str:
+    return _PRONOUN.sub(lambda m: _PRONOUN_NAME[m.group(0).lower().replace("\u2019", "'")], text)
+
+
 # Elements whose text is never content: controls and code. Their whole
 # subtree is dropped, along with anything marked aria-hidden.
 _NOT_TEXT = {
@@ -486,6 +508,8 @@ class Command(BaseCommand):
             sections = [
                 (path, scrub(text)) for path, text in html_to_sections(r.text)
             ]
+            if is_about_mena(u):
+                sections = [(path, name_for_pronouns(text)) for path, text in sections]
             for c in chunk_sections(title, sections):
                 yield u, title, c
             time.sleep(0.2)  # be polite to the site
@@ -539,6 +563,8 @@ class Command(BaseCommand):
             if not isinstance(text, str):
                 text = ""
             text = re.sub(r"\s+", " ", scrub(text)).strip()
+            if is_about_mena(url):
+                text = name_for_pronouns(text)
             if not text:
                 self.stderr.write(f"  skip empty card {url}")
                 continue
