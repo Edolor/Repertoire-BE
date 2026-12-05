@@ -81,3 +81,34 @@ class ContactSerializer(serializers.ModelSerializer):
         data = super().to_representation(instance)
         data["read"] = instance.read_at is not None
         return data
+
+
+class ConversationSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    created_at = serializers.DateTimeField()
+    first_question = serializers.CharField(allow_null=True)
+    outcome = serializers.CharField()
+    refusal_stage = serializers.CharField()
+    last_reason = serializers.CharField(allow_null=True)
+    message_count = serializers.IntegerField()
+    refusals = serializers.IntegerField()
+    input_tokens = serializers.IntegerField(allow_null=True)
+    output_tokens = serializers.IntegerField(allow_null=True)
+
+
+class MessageSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    role = serializers.CharField()
+    content = serializers.CharField()
+    blocked_reason = serializers.CharField()
+    input_tokens = serializers.IntegerField(allow_null=True)
+    output_tokens = serializers.IntegerField(allow_null=True)
+    created_at = serializers.DateTimeField()
+
+
+class ConversationDetailSerializer(ConversationSerializer):
+    messages = serializers.SerializerMethodField()
+
+    def get_messages(self, conversation):
+        rows = conversation.messages.order_by("created_at", "id")
+        return MessageSerializer(rows, many=True).data

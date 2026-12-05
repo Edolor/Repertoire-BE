@@ -1,20 +1,30 @@
+from datetime import date
+
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from rest_framework import mixins, status, viewsets
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import SAFE_METHODS, BasePermission, IsAdminUser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from about.models import Experience, Honour
+from assistant.models import Conversation
 from contact.models import Contact
 
 from .audit import record, snapshot
 from .authentication import CloudflareAccessAuthentication
 from .models import AuditEntry
 from .revalidate import notify_about_changed
-from .serializers import ContactSerializer, ExperienceSerializer, HonourSerializer
+from .conversations import OUTCOMES, with_summary
+from .serializers import (
+    ContactSerializer,
+    ConversationDetailSerializer,
+    ConversationSerializer,
+    ExperienceSerializer,
+    HonourSerializer,
+)
 
 
 class ConsoleHeaderRequired(BasePermission):
@@ -148,3 +158,46 @@ class ContactViewSet(
     queryset = Contact.objects.order_by("-created")
     serializer_class = ContactSerializer
     http_method_names = ["get", "patch", "delete", "head", "options"]
+
+
+def _day(request, name):
+    value = request.query_params.get(name, "").strip()
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise ValidationError({name: "Use a date like 2026-12-05."})
+
+
+class ConversationViewSet(ConsoleAPIView, viewsets.ReadOnlyModelViewSet):
+    """Visitor conversations with the site assistant, newest first.
+
+    Read only. Filters: ?outcome= (one of OUTCOMES), ?since= and ?until=
+    (dates, both ends included). The list stops at LIST_LIMIT rows.
+    """
+
+    LIST_LIMIT = 200
+
+    def get_queryset(self):
+        return with_summary(Conversation.objects.all()).order_by("-created_at")
+
+    def get_serializer_class(self):
+        if self.action == "retrieve":
+            return ConversationDetailSerializer
+        return ConversationSerializer
+
+    def list(self, request, *args, **kwargs):
+        rows = self.get_queryset()
+        outcome = request.query_params.get("outcome", "").strip()
+        if outcome:
+            if outcome not in OUTCOMES:
+                raise ValidationError({"outcome": f"Use one of: {', '.join(OUTCOMES)}."})
+            rows = rows.filter(outcome=outcome)
+        since, until = _day(request, "since"), _day(request, "until")
+        if since:
+            rows = rows.filter(created_at__date__gte=since)
+        if until:
+            rows = rows.filter(created_at__date__lte=until)
+        serializer = self.get_serializer(rows[: self.LIST_LIMIT], many=True)
+        return Response(serializer.data)
