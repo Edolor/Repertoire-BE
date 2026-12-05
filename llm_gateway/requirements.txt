@@ -3,3 +3,9 @@
 # pinned google-auth==1.35 used by django-googledrive-storage. Keeping it
 # here means that blast radius is contained to this one process.
 google-genai==2.4.0
+# Traces to an OTLP/HTTP collector such as Phoenix, off unless an endpoint
+# is set. Same versions as the Django image, whose protobuf<5 pin stops
+# opentelemetry-proto at 1.26.
+opentelemetry-api==1.26.0
+opentelemetry-sdk==1.26.0
+opentelemetry-exporter-otlp-proto-http==1.26.0

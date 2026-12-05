@@ -20,6 +20,9 @@ Stdlib HTTP only (zero web-framework deps). Private wire format:
                  "model"} -> NDJSON: {"text":...} lines, then
                  {"done":true,"input_tokens":N,"output_tokens":M};
                  on failure a single {"error":"..."} line.
+
+/models, /embed and /stream each get a span when tracing is configured
+(see tracing.py), joined to the backend's trace through `traceparent`.
 """
 
 from __future__ import annotations
@@ -28,10 +31,14 @@ import json
 import logging
 import os
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from google import genai
 from google.genai import types
+from opentelemetry.trace import Status, StatusCode
+
+import tracing
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("llm-gateway")
@@ -62,6 +69,10 @@ def _with_retry(make):
         except Exception as exc:
             if attempt >= RETRIES or not _is_transient(exc):
                 raise
+            tracing.current().add_event(
+                "retry",
+                {"attempt": attempt + 1, "error": type(exc).__name__, "delay_s": delay},
+            )
             log.warning(
                 "transient %s; retry %d/%d in %.1fs",
                 type(exc).__name__,
@@ -88,6 +99,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):  # quiet default access log
         log.info("%s - %s", self.address_string(), fmt % args)
+
+    def send_response(self, code, message=None):
+        self._status = code
+        super().send_response(code, message)
+
+    @contextmanager
+    def _span(self, name: str, kind: str):
+        self._status = None
+        with tracing.server_span(name, kind, self.headers) as span:
+            tracing.set_attrs(span, {"http.route": self.path})
+            yield span
+            tracing.set_attrs(span, {"http.status_code": self._status})
+            if self._status and self._status >= 500:
+                span.set_status(Status(StatusCode.ERROR, f"HTTP {self._status}"))
 
     # -- helpers ----------------------------------------------------------
     def _json(self, code: int, obj: dict):
@@ -126,19 +151,35 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/health":
             return self._json(200, {"ok": True, "configured": bool(_client)})
         if self.path == "/models":
-            if not _client:
-                return self._json(503, {"error": "no api key"})
-            try:
-                names = []
-                for m in _client.models.list():
-                    names.append(getattr(m, "name", None) or str(m))
-                return self._json(200, {"models": names})
-            except Exception as exc:
-                log.exception("models failed")
-                return self._json(502, {"error": str(exc)})
+            with self._span("gateway.models", "CHAIN") as span:
+                return self._models(span)
         return self._json(404, {"error": "not found"})
 
+    def _models(self, span):
+        if not _client:
+            return self._json(503, {"error": "no api key"})
+        try:
+            names = []
+            for m in _client.models.list():
+                names.append(getattr(m, "name", None) or str(m))
+            tracing.set_attrs(span, {"gateway.models.count": len(names)})
+            return self._json(200, {"models": names})
+        except Exception as exc:
+            log.exception("models failed")
+            tracing.failed(span, exc)
+            return self._json(502, {"error": str(exc)})
+
     def do_POST(self):
+        route = {
+            "/embed": ("gateway.embed", "EMBEDDING"),
+            "/stream": ("gateway.stream", "LLM"),
+        }.get(self.path)
+        if route is None:
+            return self._json(404, {"error": "not found"})
+        with self._span(*route) as span:
+            return self._post(span)
+
+    def _post(self, span):
         if not _client:
             return self._json(503, {"error": "no api key"})
         try:
@@ -147,6 +188,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "bad json"})
 
         if self.path == "/embed":
+            tracing.set_attrs(
+                span,
+                {
+                    "embedding.model_name": body.get("model"),
+                    "gateway.embed.task_type": body.get("task_type"),
+                    "embedding.embeddings.0.embedding.text": body.get("text")
+                    if tracing.capture_content()
+                    else None,
+                },
+            )
             try:
                 kw = {"model": body["model"], "contents": body["text"]}
                 # gemini-embedding-001 is Matryoshka: request the exact
@@ -173,21 +224,22 @@ class Handler(BaseHTTPRequestHandler):
                     if embs
                     else list(res.embedding.values)
                 )
+                tracing.set_attrs(span, {"assistant.embedding.dimensions": len(vec)})
                 return self._json(200, {"vector": vec})
             except Exception as exc:
                 log.exception("embed failed")
+                tracing.failed(span, exc)
                 return self._json(502, {"error": str(exc)})
 
-        if self.path == "/stream":
-            return self._stream(body)
+        return self._stream(body, span)
 
-        return self._json(404, {"error": "not found"})
-
-    def _stream(self, body: dict):
+    def _stream(self, body: dict, span):
         contents = [
             {"role": m["role"], "parts": [{"text": m["content"]}]}
             for m in body.get("messages", [])
         ]
+        _trace_request(span, body)
+        t0 = time.monotonic()
 
         _SENTINEL = object()
 
@@ -211,33 +263,41 @@ class Handler(BaseHTTPRequestHandler):
             # Nothing sent yet: a clean JSON error the client maps to a
             # graceful refusal, not a half-open stream.
             log.exception("stream init failed")
+            tracing.failed(span, exc)
             return self._json(502, {"error": str(exc)})
+
+        # The first chunk is already in hand once start() returns.
+        ttft = int((time.monotonic() - t0) * 1000)
+        span.add_event("first_token", {"gateway.ttft_ms": ttft})
+        tracing.set_attrs(span, {"gateway.ttft_ms": ttft})
 
         self._begin_ndjson()
         last = None
+        out = []
         try:
             chunk = first
             while chunk is not _SENTINEL:
                 last = chunk
                 text = getattr(chunk, "text", "") or ""
                 if text:
+                    out.append(text)
                     self._chunk({"text": text})
                 chunk = next(it, _SENTINEL)
             usage = getattr(last, "usage_metadata", None) if last else None
+            in_tok = getattr(usage, "prompt_token_count", None)
+            out_tok = getattr(usage, "candidates_token_count", None)
             self._chunk(
                 {
                     "done": True,
-                    "input_tokens": getattr(
-                        usage, "prompt_token_count", None
-                    ),
-                    "output_tokens": getattr(
-                        usage, "candidates_token_count", None
-                    ),
+                    "input_tokens": in_tok,
+                    "output_tokens": out_tok,
                 }
             )
             self._end_chunked()
+            _trace_response(span, "".join(out), in_tok, out_tok)
         except Exception as exc:
             log.exception("stream failed mid-flight")
+            tracing.failed(span, exc)
             try:
                 self._chunk({"error": str(exc)})
                 self._end_chunked()
@@ -245,7 +305,47 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
 
+def _trace_request(span, body: dict) -> None:
+    attrs = {
+        "llm.model_name": body.get("model"),
+        "llm.provider": "google",
+        "llm.invocation_parameters": json.dumps(
+            {
+                "temperature": body.get("temperature"),
+                "max_tokens": body.get("max_tokens"),
+            }
+        ),
+        "gateway.messages.count": len(body.get("messages", [])),
+    }
+    if tracing.capture_content():
+        turns = []
+        if body.get("system_prompt"):
+            turns.append(("system", body["system_prompt"]))
+        for m in body.get("messages", []):
+            role = "assistant" if m.get("role") == "model" else m.get("role")
+            turns.append((role, m.get("content")))
+        for i, (role, content) in enumerate(turns):
+            attrs[f"llm.input_messages.{i}.message.role"] = role
+            attrs[f"llm.input_messages.{i}.message.content"] = content
+    tracing.set_attrs(span, attrs)
+
+
+def _trace_response(span, text: str, in_tok, out_tok) -> None:
+    attrs = {
+        "llm.token_count.prompt": in_tok,
+        "llm.token_count.completion": out_tok,
+        "llm.output_messages.0.message.role": "assistant",
+    }
+    if in_tok is not None or out_tok is not None:
+        attrs["llm.token_count.total"] = (in_tok or 0) + (out_tok or 0)
+    if tracing.capture_content():
+        attrs["llm.output_messages.0.message.content"] = text
+        attrs["output.value"] = text
+    tracing.set_attrs(span, attrs)
+
+
 def main():
+    tracing.setup()
     log.info(
         "llm-gateway on :%s (api key %s)",
         PORT,

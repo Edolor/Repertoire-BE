@@ -37,9 +37,14 @@ services:
     build:
       context: ./llm_gateway
     # Only the model key, not the rest of .env. Without it the gateway
-    # starts and answers 503.
+    # starts and answers 503. The tracing variables are empty unless set
+    # on the host, and an empty endpoint leaves tracing off.
     environment:
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      ASSISTANT_TRACE_PROJECT: ${ASSISTANT_TRACE_PROJECT:-site-assistant}
+      ASSISTANT_TRACE_CONTENT: ${ASSISTANT_TRACE_CONTENT:-}
     expose:
       - "8800"
     networks:
