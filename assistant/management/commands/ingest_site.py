@@ -79,9 +79,14 @@ def scrub_contact(text: str) -> str:
     return EMAIL.sub(PUBLIC_EMAIL, text)
 
 
+# The employer's internal product name appears in the public résumé. The
+# site itself never names it, and the assistant should not either.
+PRODUCT_NAME = re.compile(r"\bLumen\b")
+
+
 def scrub(text: str) -> str:
     """Everything every source goes through before it is chunked."""
-    return scrub_contact(text)
+    return PRODUCT_NAME.sub("the agentic desktop app", scrub_contact(text))
 
 
 # Elements whose text is never content: controls and code. Their whole
@@ -159,6 +164,13 @@ class _Text(HTMLParser):
             self.main.write(data.strip() + " ")
 
 
+# Cloudflare rewrites email addresses in the served HTML to this
+# placeholder (a script puts them back in a browser). The only address on
+# the site is the public one.
+CF_EMAIL = "[email\xa0protected]"
+CF_EMAIL_PLAIN = "[email protected]"
+
+
 def html_to_text(html: str) -> str:
     p = _Text()
     try:
@@ -167,6 +179,7 @@ def html_to_text(html: str) -> str:
     except Exception:
         return ""
     raw = p.main.getvalue() if p.saw_main else p.body.getvalue()
+    raw = raw.replace(CF_EMAIL, PUBLIC_EMAIL).replace(CF_EMAIL_PLAIN, PUBLIC_EMAIL)
     return re.sub(r"\s+", " ", raw).strip()
 
 

@@ -579,6 +579,19 @@ class ContactScrubTests(TestCase):
         self.assertIn("Never give a phone number", SYSTEM_PROMPT)
 
 
+class ProductNameTests(TestCase):
+    def test_the_internal_product_name_never_reaches_the_index(self):
+        from .management.commands.ingest_site import scrub
+
+        self.assertEqual(
+            scrub("Built the MCP client every Lumen agent uses."),
+            "Built the MCP client every the agentic desktop app agent uses.",
+        )
+        # Whole word, case as written: other words are left alone.
+        for kept in ("lumen softener", "Lumenation", "prelumenated"):
+            self.assertEqual(scrub(kept), kept)
+
+
 EXTRACT_HTML = """<html><head><title>Work | Aghoghomena Akasukpe</title>
 <script>var x = "script text";</script><style>.a{}</style></head><body>
 <header><a>Skip to content</a> Work Writing About</header>
@@ -592,6 +605,7 @@ EXTRACT_HTML = """<html><head><title>Work | Aghoghomena Akasukpe</title>
   <div hidden>collapsed copy</div>
   <aside><p>What this page leaves out.</p></aside>
   <img src="x.png" alt="ignored"><p>After the image.</p>
+  <p>Write to <a href="/cdn-cgi/l/email-protection">[email&#160;protected]</a>.</p>
 </main>
 <footer>What has Aghoghomena Akasukpe built with AI agents?</footer>
 </body></html>"""
@@ -605,7 +619,8 @@ class ExtractionTests(TestCase):
         self.assertEqual(
             text,
             "Agent infrastructure The lede. First paragraph with a break. "
-            "What this page leaves out. After the image.",
+            "What this page leaves out. After the image. "
+            "Write to me@aghoghomena.com .",
         )
 
     def test_page_without_main_falls_back_to_the_body(self):
@@ -778,6 +793,20 @@ class IngestTests(TestCase):
         self.assertIn("Mena builds agent systems.", doc.chunk)
         self.assertNotIn("Skip to content", doc.chunk)
         self.assertNotIn("Ask an AI", doc.chunk)
+
+    def test_product_name_is_replaced_in_every_source(self):
+        from .management.commands import ingest_site as ingest
+
+        page = "<html><title>Work</title><main><p>Lumen Apps page.</p></main></html>"
+        pdf = _tiny_pdf("Shipped Lumen Apps")
+        self.cards["cards"][0]["text"] = "Every Lumen agent."
+        self._run(self._routes(page=_reply(page), resume=_reply(pdf)))
+        for doc in Document.objects.all():
+            self.assertNotIn("Lumen", doc.chunk, doc.source_url)
+        self.assertIn(
+            "the agentic desktop app",
+            Document.objects.get(source_url=ingest.RESUME_URL).chunk,
+        )
 
     def test_card_phone_is_removed(self):
         self.cards["cards"][0]["text"] = "Call 437-962-3279 for Cavista."
