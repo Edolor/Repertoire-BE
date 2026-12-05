@@ -35,7 +35,11 @@ def clean_title(title: str) -> str:
 
 def retrieve(query: str, k: int | None = None) -> list[Retrieved]:
     k = k or settings.ASSISTANT_RETRIEVAL_K
-    vector = get_llm_client().embed(query, model="default-embed").vector
+    vector = (
+        get_llm_client()
+        .embed(query, model="default-embed", task_type="RETRIEVAL_QUERY")
+        .vector
+    )
     if not vector:
         return []
 

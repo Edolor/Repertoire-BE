@@ -371,6 +371,12 @@ def _hash(source_url: str, chunk: str) -> str:
     ).hexdigest()
 
 
+def _embed_document(client, title: str, chunk: str) -> list[float]:
+    return client.embed(
+        chunk, task_type="RETRIEVAL_DOCUMENT", title=title or None
+    ).vector
+
+
 class Command(BaseCommand):
     help = "Ingest site content into the assistant's pgvector store."
 
@@ -545,14 +551,14 @@ class Command(BaseCommand):
             if existing:
                 skipped += 1
                 if existing.embedding is None and not dry:
-                    existing.embedding = client.embed(chunk).vector
+                    existing.embedding = _embed_document(client, title, chunk)
                     existing.save(update_fields=["embedding"])
                     embedded += 1
                 continue
             created += 1
             if dry:
                 continue
-            vec = client.embed(chunk).vector
+            vec = _embed_document(client, title, chunk)
             Document.objects.create(
                 source_url=source_url[:500],
                 title=title[:300],

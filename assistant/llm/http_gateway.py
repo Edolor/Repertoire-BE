@@ -71,17 +71,20 @@ class HttpLLMClient(LLMClient):
             )
             raise
 
-    def embed(self, text: str, model: str = "default-embed") -> EmbedResult:
-        r = requests.post(
-            f"{self._base}/embed",
-            json={
-                "text": text,
-                "model": _resolve_model(model),
-                # Pin the returned width to the pgvector column size.
-                "output_dim": settings.ASSISTANT_EMBED_DIM,
-            },
-            timeout=(5, 60),
-        )
+    def embed(
+        self, text: str, model: str = "default-embed", task_type=None, title=None
+    ) -> EmbedResult:
+        payload = {
+            "text": text,
+            "model": _resolve_model(model),
+            # Pin the returned width to the pgvector column size.
+            "output_dim": settings.ASSISTANT_EMBED_DIM,
+        }
+        if task_type:
+            payload["task_type"] = task_type
+            if title:
+                payload["title"] = title
+        r = requests.post(f"{self._base}/embed", json=payload, timeout=(5, 60))
         r.raise_for_status()
         return EmbedResult(vector=r.json().get("vector", []))
 

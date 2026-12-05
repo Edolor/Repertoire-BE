@@ -14,6 +14,8 @@ Stdlib HTTP only (zero web-framework deps). Private wire format:
   GET  /health  -> {"ok": true}
   GET  /models  -> {"models": [...]}
   POST /embed   {"text","model"} -> {"vector":[...]}
+                optional "output_dim", and "task_type" (RETRIEVAL_DOCUMENT,
+                RETRIEVAL_QUERY, ...) with "title" for documents
   POST /stream  {"messages","system_prompt","temperature","max_tokens",
                  "model"} -> NDJSON: {"text":...} lines, then
                  {"done":true,"input_tokens":N,"output_tokens":M};
@@ -151,11 +153,19 @@ class Handler(BaseHTTPRequestHandler):
                 # width the pgvector column expects (Django passes it).
                 # Native width is 3072, which a pgvector HNSW index cannot
                 # hold (2000 dim cap); 768 keeps the index valid.
+                cfg = {}
                 out_dim = body.get("output_dim")
                 if out_dim:
-                    kw["config"] = types.EmbedContentConfig(
-                        output_dimensionality=int(out_dim)
-                    )
+                    cfg["output_dimensionality"] = int(out_dim)
+                # Documents and queries embed differently when the model is
+                # told which is which. Both fields are optional, so older
+                # callers get exactly what they got before.
+                if body.get("task_type"):
+                    cfg["task_type"] = str(body["task_type"])
+                    if body.get("title") and cfg["task_type"] == "RETRIEVAL_DOCUMENT":
+                        cfg["title"] = str(body["title"])
+                if cfg:
+                    kw["config"] = types.EmbedContentConfig(**cfg)
                 res = _with_retry(lambda: _client.models.embed_content(**kw))
                 embs = getattr(res, "embeddings", None)
                 vec = (

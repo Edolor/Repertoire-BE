@@ -71,16 +71,21 @@ class GeminiClient(LLMClient):
             output_tokens=getattr(usage, "candidates_token_count", None),
         )
 
-    def embed(self, text: str, model: str = "default-embed") -> EmbedResult:
+    def embed(
+        self, text: str, model: str = "default-embed", task_type=None, title=None
+    ) -> EmbedResult:
         from django.conf import settings
         from google.genai import types
 
+        cfg = {"output_dimensionality": settings.ASSISTANT_EMBED_DIM}
+        if task_type:
+            cfg["task_type"] = task_type
+            if title and task_type == "RETRIEVAL_DOCUMENT":
+                cfg["title"] = title
         result = self._client.models.embed_content(
             model=self._resolve(model),
             contents=text,
-            config=types.EmbedContentConfig(
-                output_dimensionality=settings.ASSISTANT_EMBED_DIM
-            ),
+            config=types.EmbedContentConfig(**cfg),
         )
         # SDK shape has shifted across versions; tolerate both.
         embeddings = getattr(result, "embeddings", None)

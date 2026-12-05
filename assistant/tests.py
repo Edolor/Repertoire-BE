@@ -713,6 +713,34 @@ class ChunkingTests(TestCase):
         self.assertTrue(any(c.startswith("Résumé > Skills\n") for c in chunks))
 
 
+class EmbedTaskTypeTests(TestCase):
+    @override_settings(ASSISTANT_LLM="fake")
+    def test_questions_embed_as_queries(self):
+        from .llm.fake import FakeClient
+        from .retrieval import retrieve
+
+        reset_llm_client()
+        with mock.patch.object(
+            FakeClient, "embed", autospec=True, return_value=mock.Mock(vector=[])
+        ) as embed:
+            retrieve("what has Mena built?")
+        self.assertEqual(embed.call_args.kwargs["task_type"], "RETRIEVAL_QUERY")
+
+    def test_gateway_client_sends_task_type_and_title_only_when_set(self):
+        from .llm.http_gateway import HttpLLMClient
+
+        client = HttpLLMClient("http://gateway.test")
+        reply = mock.Mock(json=lambda: {"vector": [0.1]})
+        with mock.patch("assistant.llm.http_gateway.requests.post", return_value=reply) as post:
+            client.embed("chunk", task_type="RETRIEVAL_DOCUMENT", title="Work")
+            client.embed("plain")
+        sent, plain = (c.kwargs["json"] for c in post.call_args_list)
+        self.assertEqual(sent["task_type"], "RETRIEVAL_DOCUMENT")
+        self.assertEqual(sent["title"], "Work")
+        self.assertNotIn("task_type", plain)
+        self.assertNotIn("title", plain)
+
+
 def _tiny_pdf(text: str) -> bytes:
     """A one-page PDF with `text` in Helvetica, offsets and all."""
     stream = f"BT /F1 12 Tf 20 100 Td ({text}) Tj ET".encode("latin-1")
@@ -838,6 +866,23 @@ class IngestTests(TestCase):
         self.assertTrue(all(d.embedding is not None for d in by_url.values()))
         # The PDF listed in the sitemap is read once, as the résumé source.
         self.assertEqual(self.fetched.count(ingest.RESUME_URL), 1)
+
+    def test_chunks_embed_as_documents_with_their_title(self):
+        from .llm.fake import FakeClient
+
+        real = FakeClient.embed
+        calls = []
+
+        def spy(self, text, model="default-embed", task_type=None, title=None):
+            calls.append((task_type, title))
+            return real(self, text, model)
+
+        with mock.patch.object(FakeClient, "embed", spy):
+            self._run(self._routes())
+        self.assertTrue(calls)
+        self.assertEqual({t for t, _ in calls}, {"RETRIEVAL_DOCUMENT"})
+        self.assertIn(("RETRIEVAL_DOCUMENT", "Work"), calls)
+        self.assertIn(("RETRIEVAL_DOCUMENT", "Résumé"), calls)
 
     def test_resume_phone_is_removed_and_email_is_the_public_one(self):
         from .management.commands import ingest_site as ingest
