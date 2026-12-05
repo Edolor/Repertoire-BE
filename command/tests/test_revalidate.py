@@ -23,7 +23,7 @@ site_settings = override_settings(
 def site_answers(code):
     return mock.patch(
         "command.revalidate.requests.post",
-        return_value=mock.Mock(status_code=code, ok=200 <= code < 300),
+        return_value=mock.Mock(status_code=code),
     )
 
 
@@ -46,12 +46,23 @@ class NotifyAboutChangedTests(SimpleTestCase):
                     self.assertIs(notify_about_changed(), False)
 
     def test_revalidate_unset_url_false_no_call(self):
-        for unset in ({"SITE_REVALIDATE_URL": ""}, {"SITE_REVALIDATE_SECRET": ""}):
+        cases = [
+            ({"SITE_REVALIDATE_URL": ""}, "SITE_REVALIDATE_URL unset"),
+            ({"SITE_REVALIDATE_SECRET": ""}, "SITE_REVALIDATE_SECRET unset"),
+            (
+                {"SITE_REVALIDATE_URL": "", "SITE_REVALIDATE_SECRET": ""},
+                "SITE_REVALIDATE_URL and SITE_REVALIDATE_SECRET unset",
+            ),
+        ]
+        for unset, message in cases:
             with self.subTest(**unset), override_settings(**unset):
                 with site_answers(200) as post:
-                    with self.assertLogs("command.revalidate", "WARNING"):
+                    with self.assertLogs("command.revalidate", "WARNING") as logs:
                         self.assertIs(notify_about_changed(), False)
                 post.assert_not_called()
+                [line] = logs.output
+                self.assertIn(message, line)
+                self.assertNotIn(SECRET, line)
 
     def test_one_warning_logged(self):
         failures = {
@@ -108,7 +119,7 @@ class RevalidateAfterWriteTests(DevConsoleTestCase):
 
         def post(*args, **kwargs):
             calls.append((len(connection.savepoint_ids), Experience.objects.get().about))
-            return mock.Mock(status_code=200, ok=True)
+            return mock.Mock(status_code=200)
 
         existing = Experience.objects.create(**experience_payload())
         # TestCase wraps each test in a transaction of its own, so compare

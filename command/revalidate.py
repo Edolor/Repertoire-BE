@@ -19,8 +19,17 @@ def notify_about_changed() -> bool:
     """Return True if the site accepted the refresh, False otherwise."""
     url = settings.SITE_REVALIDATE_URL
     secret = settings.SITE_REVALIDATE_SECRET
-    if not (url and secret):
-        logger.warning("About not refreshed: SITE_REVALIDATE_URL or SECRET is unset")
+    missing = [
+        name
+        for name, value in (
+            ("SITE_REVALIDATE_URL", url),
+            ("SITE_REVALIDATE_SECRET", secret),
+        )
+        if not value
+    ]
+    if missing:
+        # Names only, never values.
+        logger.warning("About not refreshed: %s unset", " and ".join(missing))
         return False
 
     try:
