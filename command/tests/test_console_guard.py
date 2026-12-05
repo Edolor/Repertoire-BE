@@ -16,6 +16,7 @@ from .helpers import DevConsoleTestCase
 from .test_about_api import (
     EXPERIENCES,
     HONOURS,
+    AboutWriteTestCase,
     banner_upload,
     experience_payload,
     honour_payload,
@@ -24,7 +25,7 @@ from .test_about_api import (
 from .test_contact_api import CONTACTS, make_contacts
 
 
-class ConsoleHeaderTests(DevConsoleTestCase):
+class ConsoleHeaderTests(AboutWriteTestCase):
     def assertMissingHeader(self, method, url, **kwargs):
         response = self.refused(method, url, status.HTTP_403_FORBIDDEN, **kwargs)
         self.assertEqual(response.json(), {"detail": "missing console header"})

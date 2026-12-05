@@ -63,12 +63,24 @@ def offline_drive():
     return patches
 
 
-class ExperienceAPITests(DevConsoleTestCase):
+class AboutWriteTestCase(DevConsoleTestCase):
+    """About writes ask the public site to refresh /about. Here that call is
+    stubbed to succeed; test_revalidate.py covers the call itself."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch("command.views.notify_about_changed", return_value=True)
+        self.notify = patcher.start()
+        self.addCleanup(patcher.stop)
+
+
+class ExperienceAPITests(AboutWriteTestCase):
     def test_experience_crud_round_trip(self):
         response = self.client.post(EXPERIENCES, experience_payload(), format="json")
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
         self.assertEqual(AuditEntry.objects.count(), 1)
         created = response.json()
+        self.assertIs(created["revalidated"], True)
         self.assertEqual(created["type"], "w")
         pk = created["id"]
         detail = f"{EXPERIENCES}{pk}/"
@@ -85,6 +97,7 @@ class ExperienceAPITests(DevConsoleTestCase):
         response = self.client.patch(detail, {"about": "Shipped search"}, format="json")
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
         self.assertEqual(response.json()["about"], "Shipped search")
+        self.assertIs(response.json()["revalidated"], True)
         self.assertEqual(AuditEntry.objects.count(), 2)
         update = AuditEntry.objects.get(action="update")
         self.assertEqual(update.before["about"], "Built retrieval services")
@@ -93,9 +106,13 @@ class ExperienceAPITests(DevConsoleTestCase):
         self.assertEqual(update.model, "about.experience")
         self.assertEqual(update.object_id, str(pk))
 
+        # A 200 with a body rather than a bare 204, so the console can say
+        # whether the public page was refreshed.
         response = self.client.delete(detail)
-        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"revalidated": True})
         self.assertEqual(AuditEntry.objects.count(), 3)
+        self.assertEqual(self.notify.call_count, 3)
         self.assertFalse(Experience.objects.exists())
         deletion = AuditEntry.objects.get(action="delete")
         self.assertEqual(deletion.object_id, str(pk))
@@ -115,6 +132,7 @@ class ExperienceAPITests(DevConsoleTestCase):
         self.assertIn("start_date", response.json())
         self.assertFalse(Experience.objects.exists())
         self.assertFalse(AuditEntry.objects.exists())
+        self.notify.assert_not_called()
 
     def test_experience_ongoing_end_date_null_ok(self):
         response = self.client.post(
@@ -156,6 +174,7 @@ class ExperienceAPITests(DevConsoleTestCase):
         self.assertEqual(list(Experience.objects.values_list("pk", "about")),
                          [(existing.pk, "Built retrieval services")])
         self.assertFalse(AuditEntry.objects.exists())
+        self.notify.assert_not_called()
 
     def test_failed_delete_rolls_back_its_audit_entry(self):
         # The audit entry is written before the row is deleted; if the
@@ -176,6 +195,9 @@ class ExperienceAPITests(DevConsoleTestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
         self.assertFalse(AuditEntry.objects.exists())
+        # Asking the site to refresh an unchanged page is harmless, and
+        # simpler than tracking whether anything moved.
+        self.assertIs(response.json()["revalidated"], True)
 
     def test_type_is_the_raw_code(self):
         response = self.refused(
@@ -185,7 +207,7 @@ class ExperienceAPITests(DevConsoleTestCase):
         self.assertIn("type", response.json())
 
 
-class HonourAPITests(DevConsoleTestCase):
+class HonourAPITests(AboutWriteTestCase):
     def setUp(self):
         super().setUp()
         for patcher in offline_drive():
@@ -200,6 +222,7 @@ class HonourAPITests(DevConsoleTestCase):
         self.assertIn("banner", response.json())
         self.assertFalse(Honour.objects.exists())
         self.assertFalse(AuditEntry.objects.exists())
+        self.notify.assert_not_called()
 
     def test_honour_create_with_banner_201(self):
         response = self.client.post(
@@ -211,7 +234,7 @@ class HonourAPITests(DevConsoleTestCase):
         self.assertEqual(
             set(body),
             {"id", "type", "banner", "title", "about", "issue_date", "sub_about",
-             "certification_no", "created_at"},
+             "certification_no", "created_at", "revalidated"},
         )
         honour = Honour.objects.get()
         self.assertEqual(honour.banner.name, STORED_NAME)
@@ -248,6 +271,7 @@ class HonourAPITests(DevConsoleTestCase):
             f"{HONOURS}{honour.pk}/", {"title": "Solutions Architect"}, format="multipart"
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertIs(response.json()["revalidated"], True)
         honour.refresh_from_db()
         self.assertEqual(honour.title, "Solutions Architect")
         self.assertEqual(honour.banner.name, STORED_NAME)
@@ -258,7 +282,8 @@ class HonourAPITests(DevConsoleTestCase):
     def test_honour_delete_audited_without_drive(self):
         honour = Honour.objects.create(banner=STORED_NAME, **honour_payload())
         response = self.client.delete(f"{HONOURS}{honour.pk}/")
-        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"revalidated": True})
         self.assertFalse(Honour.objects.exists())
         entry = AuditEntry.objects.get()
         self.assertEqual(entry.action, "delete")

@@ -1,5 +1,6 @@
 import json
 from datetime import timedelta
+from unittest import mock
 
 from django.utils import timezone
 from rest_framework import status
@@ -104,6 +105,18 @@ class ContactAPITests(DevConsoleTestCase):
         self.assertEqual(entry.actor_email, OWNER_EMAIL)
         self.assertEqual(entry.before["id"], str(older.pk))
         self.assertIsNone(entry.after)
+
+    def test_contact_writes_do_not_refresh_the_site(self):
+        # Messages never appear on the public site, so there is nothing to
+        # refresh.
+        older, _ = make_contacts()
+        detail = f"{CONTACTS}{older.pk}/"
+        with mock.patch("command.views.notify_about_changed") as notify:
+            response = self.client.patch(detail, {"read": True}, format="json")
+            self.assertNotIn("revalidated", response.json())
+            response = self.client.delete(detail)
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        notify.assert_not_called()
 
     def test_contact_create_not_allowed_405(self):
         response = self.refused(
