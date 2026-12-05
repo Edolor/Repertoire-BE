@@ -20,10 +20,18 @@ site_settings = override_settings(
 )
 
 
+def site_response(code):
+    # A real Response, so the with block runs its own __exit__; close is
+    # swapped for a mock so a test can see it was called.
+    response = requests.Response()
+    response.status_code = code
+    response.close = mock.Mock()
+    return response
+
+
 def site_answers(code):
     return mock.patch(
-        "command.revalidate.requests.post",
-        return_value=mock.Mock(status_code=code),
+        "command.revalidate.requests.post", return_value=site_response(code)
     )
 
 
@@ -38,7 +46,27 @@ class NotifyAboutChangedTests(SimpleTestCase):
             headers={"x-revalidate-secret": SECRET},
             timeout=3,
             allow_redirects=False,
+            stream=True,
         )
+
+    def test_body_never_read_and_response_closed(self):
+        # The timeout bounds each socket read, not the whole call, so a site
+        # trickling its body could hold the write open. Streaming means the
+        # body is never read; closing hands the connection back.
+        with site_answers(200) as post:
+            self.assertIs(notify_about_changed(), True)
+        kwargs = post.call_args.kwargs
+        self.assertIs(kwargs["stream"], True)
+        self.assertIs(kwargs["allow_redirects"], False)
+        self.assertEqual(kwargs["timeout"], 3)
+        post.return_value.close.assert_called_once_with()
+
+    def test_response_closed_when_site_refuses(self):
+        for code in (302, 500):
+            with self.subTest(code=code), site_answers(code) as post:
+                with self.assertLogs("command.revalidate", "WARNING"):
+                    self.assertIs(notify_about_changed(), False)
+                post.return_value.close.assert_called_once_with()
 
     def test_revalidate_non_2xx_false(self):
         for code in (401, 500, 503):
@@ -182,7 +210,7 @@ class RevalidateAfterWriteTests(DevConsoleTestCase):
 
         def post(*args, **kwargs):
             calls.append((len(connection.savepoint_ids), Experience.objects.get().about))
-            return mock.Mock(status_code=200)
+            return site_response(200)
 
         existing = Experience.objects.create(**experience_payload())
         # TestCase wraps each test in a transaction of its own, so compare

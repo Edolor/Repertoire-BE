@@ -40,6 +40,11 @@ def notify_about_changed() -> bool:
             # requests keeps custom headers on a redirect, so following one
             # would hand the secret to wherever it points.
             allow_redirects=False,
+            # The timeout applies per socket read, so a site trickling its
+            # body could hold the write open far longer. Streaming means the
+            # body is never read. A slow status line is still bounded only
+            # per read, not overall.
+            stream=True,
         )
     except Exception as exc:
         # Broad on purpose: a bad URL raises ValueError-style errors, not
@@ -48,13 +53,17 @@ def notify_about_changed() -> bool:
         logger.warning("About not refreshed: %s", type(exc).__name__)
         return False
 
-    if 300 <= response.status_code < 400:
+    # Closing hands the unread connection back rather than leaving it open.
+    with response:
+        status_code = response.status_code
+
+    if 300 <= status_code < 400:
         logger.warning(
             "About not refreshed: site answered %s, redirect not followed",
-            response.status_code,
+            status_code,
         )
         return False
-    if not 200 <= response.status_code < 300:
-        logger.warning("About not refreshed: site answered %s", response.status_code)
+    if not 200 <= status_code < 300:
+        logger.warning("About not refreshed: site answered %s", status_code)
         return False
     return True
