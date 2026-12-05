@@ -643,6 +643,76 @@ class ExtractionTests(TestCase):
         self.assertEqual(clean_title("  Résumé "), "Résumé")
 
 
+class ChunkingTests(TestCase):
+    PAGE = (
+        "<html><body><main><h1>Reelkit</h1><p>Intro paragraph. %s</p>"
+        "<h2>The agent edits through 53 tools<a aria-hidden='true'>#</a></h2>"
+        "<p>%s</p>"
+        "<h2>Screens</h2><h3>One</h3><p>Short.</p><h3>Two</h3><p>Also short.</p>"
+        "</main></body></html>"
+    )
+
+    def _chunks(self, intro="", body="Tools text."):
+        from .management.commands.ingest_site import (
+            chunk_sections,
+            html_to_sections,
+        )
+
+        html = self.PAGE % (intro, body)
+        return chunk_sections("Reelkit page", html_to_sections(html))
+
+    def test_sections_follow_headings(self):
+        from .management.commands.ingest_site import html_to_sections
+
+        sections = html_to_sections(self.PAGE % ("", "Tools text."))
+        self.assertEqual(
+            [path for path, _ in sections],
+            [
+                [],
+                ["The agent edits through 53 tools"],
+                ["Screens", "One"],
+                ["Screens", "Two"],
+            ],
+        )
+        self.assertTrue(sections[0][1].startswith("Reelkit Intro paragraph."))
+
+    def test_every_chunk_starts_with_title_and_section(self):
+        from .management.commands.ingest_site import CHUNK_CHARS
+
+        long_body = " ".join(f"Sentence number {i} about tools." for i in range(120))
+        chunks = self._chunks(intro="x " * 120, body=long_body)
+        self.assertTrue(chunks[0].startswith("Reelkit page\n"), chunks[0])
+        tool_chunks = [c for c in chunks if "Sentence number" in c]
+        self.assertGreater(len(tool_chunks), 2)
+        for c in tool_chunks:
+            self.assertTrue(
+                c.startswith("Reelkit page > The agent edits through 53 tools\n"), c
+            )
+        for c in chunks:
+            self.assertLessEqual(len(c), CHUNK_CHARS)
+        # Long sections split between sentences, and the next piece
+        # repeats the last sentence of the one before.
+        first, second = tool_chunks[0], tool_chunks[1]
+        self.assertTrue(first.endswith("tools."), first[-40:])
+        last_sentence = "Sentence number" + first.rsplit("Sentence number", 1)[1]
+        self.assertIn(last_sentence, second)
+
+    def test_short_sections_fold_under_the_heading_they_share(self):
+        chunks = self._chunks(intro="y " * 120, body="Tools text. " * 30)
+        tail = chunks[-1]
+        self.assertTrue(tail.startswith("Reelkit page > Screens\n"), tail)
+        self.assertIn("One. Short.", tail)
+        self.assertIn("Two. Also short.", tail)
+
+    def test_resume_caps_lines_become_sections(self):
+        from .management.commands.ingest_site import chunk_sections, text_to_sections
+
+        text = "Name line\nEXPERIENCE\n" + "Built things. " * 20 + "\nSKILLS\n" + "Python, Go. " * 20
+        chunks = chunk_sections("Résumé", text_to_sections(text))
+        self.assertTrue(any(c.startswith("Résumé > Experience\n") for c in chunks))
+        self.assertTrue(any(c.startswith("Résumé > Skills\n") for c in chunks))
+
+
 def _tiny_pdf(text: str) -> bytes:
     """A one-page PDF with `text` in Helvetica, offsets and all."""
     stream = f"BT /F1 12 Tf 20 100 Td ({text}) Tj ET".encode("latin-1")

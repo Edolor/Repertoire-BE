@@ -59,8 +59,12 @@ RESUME_TITLE = "Résumé"
 ROOM_HOST = "room.aghoghomena.com"
 CARDS_URL = f"https://{ROOM_HOST}/cards.json"
 CARDS_VERSION = 1
-CHUNK_CHARS = 1500
-OVERLAP = 200
+# Chunks stay under CHUNK_CHARS, prefix included, so one passage is about
+# one section. OVERLAP is how much of a long section's previous chunk the
+# next one repeats. A section shorter than MIN_SECTION joins the next.
+CHUNK_CHARS = 1200
+OVERLAP = 150
+MIN_SECTION = 200
 SKIP_PATH = re.compile(r"\.(xml|json|png|jpg|svg|ico|pdf)$", re.I)
 
 # Contact details the assistant may give out. Mena chose: the site's email
@@ -106,21 +110,24 @@ _VOID = {
 }
 
 
+_HEADINGS = {"h1": 1, "h2": 2, "h3": 3}
+
+
 class _Text(HTMLParser):
-    """Visible text of a page, kept twice: from <main> and from <body>.
+    """Visible text of a page as a list of events, headings marked.
 
     Every page on the site wraps its content in <main>, and everything
     around it (the header, the menu, the footer with its suggested
-    questions) repeats on every page. Indexing only <main> keeps that
-    repeated text out of every chunk. A page with no <main> falls back to
-    the body.
+    questions) repeats on every page. Each event records whether it came
+    from inside <main>, so only that part is indexed. A page with no
+    <main> falls back to the body.
     """
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.main = StringIO()
-        self.body = StringIO()
         self.saw_main = False
+        # [level, text, in_main]: level 0 is body text, 1 to 3 a heading.
+        self.events: list[list] = []
         # Open elements as (tag, drops_its_subtree, is_main).
         self._stack: list[tuple[str, bool, bool]] = []
 
@@ -129,6 +136,9 @@ class _Text(HTMLParser):
 
     def _in_main(self) -> bool:
         return any(is_main for _, _, is_main in self._stack)
+
+    def _in_heading(self) -> bool:
+        return any(tag in _HEADINGS for tag, _, _ in self._stack)
 
     def handle_starttag(self, tag, attrs):
         if tag in _VOID:
@@ -143,6 +153,8 @@ class _Text(HTMLParser):
         is_main = tag == "main"
         if is_main:
             self.saw_main = True
+        if tag in _HEADINGS and not skip and not self._skipping():
+            self.events.append([_HEADINGS[tag], "", is_main or self._in_main()])
         self._stack.append((tag, skip, is_main))
 
     def handle_startendtag(self, tag, attrs):
@@ -159,9 +171,10 @@ class _Text(HTMLParser):
     def handle_data(self, data):
         if not data.strip() or self._skipping():
             return
-        self.body.write(data.strip() + " ")
-        if self._in_main():
-            self.main.write(data.strip() + " ")
+        if self._in_heading() and self.events and self.events[-1][0]:
+            self.events[-1][1] += data.strip() + " "
+        else:
+            self.events.append([0, data.strip() + " ", self._in_main()])
 
 
 # Cloudflare rewrites email addresses in the served HTML to this
@@ -171,30 +184,185 @@ CF_EMAIL = "[email\xa0protected]"
 CF_EMAIL_PLAIN = "[email protected]"
 
 
-def html_to_text(html: str) -> str:
+def _clean(text: str) -> str:
+    text = text.replace(CF_EMAIL, PUBLIC_EMAIL).replace(CF_EMAIL_PLAIN, PUBLIC_EMAIL)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def html_to_sections(html: str) -> list[tuple[list[str], str]]:
+    """The page as (heading path, text) pairs, in reading order.
+
+    The path holds the h2 and h3 above the text, outermost first. Text
+    before the first h2 has an empty path.
+    """
     p = _Text()
     try:
         p.feed(html)
         p.close()
     except Exception:
-        return ""
-    raw = p.main.getvalue() if p.saw_main else p.body.getvalue()
-    raw = raw.replace(CF_EMAIL, PUBLIC_EMAIL).replace(CF_EMAIL_PLAIN, PUBLIC_EMAIL)
-    return re.sub(r"\s+", " ", raw).strip()
-
-
-def chunk_text(text: str) -> list[str]:
-    text = text.strip()
-    if not text:
         return []
-    if len(text) <= CHUNK_CHARS:
-        return [text]
-    out, start = [], 0
-    while start < len(text):
-        end = start + CHUNK_CHARS
-        out.append(text[start:end].strip())
-        start = end - OVERLAP
-    return [c for c in out if c]
+    events = [e for e in p.events if e[2]] if p.saw_main else p.events
+    sections: list[tuple[list[str], str]] = []
+    path: list[str] = []
+    buf: list[str] = []
+
+    def flush():
+        text = _clean("".join(buf))
+        if text:
+            sections.append((list(path), text))
+        buf.clear()
+
+    for level, text, _ in events:
+        if not level:
+            buf.append(text)
+            continue
+        flush()
+        heading = _clean(text).rstrip("#").strip()
+        if not heading:
+            continue
+        if level == 1:
+            # The h1 is the page's title in other words. It starts the
+            # page's text rather than the path, so the path holds the
+            # section headings (h2, then h3) that give a passage context.
+            path.clear()
+            buf.append(heading + " ")
+        else:
+            path[level - 2:] = []
+            path.extend([""] * (level - 2 - len(path)))
+            path.append(heading)
+    flush()
+    return [([h for h in hp if h], t) for hp, t in sections]
+
+
+def html_to_text(html: str) -> str:
+    parts = []
+    last: list[str] = []
+    for path, text in html_to_sections(html):
+        parts.extend(h for h in path if h not in last)
+        parts.append(text)
+        last = path
+    return " ".join(parts)
+
+
+# A line of the résumé that is all capitals ("EXPERIENCE", "SKILLS") is a
+# section heading.
+_CAPS_HEADING = re.compile(r"^[A-Z][A-Z &/,-]{3,40}$")
+
+
+def text_to_sections(text: str) -> list[tuple[list[str], str]]:
+    """Plain text with all-caps heading lines, as (path, text) pairs."""
+    sections: list[tuple[list[str], str]] = []
+    path: list[str] = []
+    buf: list[str] = []
+    for line in text.splitlines():
+        if _CAPS_HEADING.match(line.strip()):
+            if buf:
+                sections.append((path, " ".join(buf)))
+            path, buf = [line.strip().capitalize()], []
+        else:
+            buf.append(line)
+    if buf:
+        sections.append((path, " ".join(buf)))
+    out = []
+    for path, body in sections:
+        body = re.sub(r"\s+", " ", body).strip()
+        if body:
+            out.append((path, body))
+    return out
+
+
+def _pieces(text: str, size: int) -> list[str]:
+    """Sentences (or bullet points) of `text`, none longer than `size`.
+    A sentence that is too long is cut at a space."""
+    pieces: list[str] = []
+    for s in re.split(r"(?<=[.!?])\s+|\s+(?=\u2022 )", text):
+        while len(s) > size:
+            cut = s.rfind(" ", 0, size)
+            cut = cut if cut > size // 2 else size
+            pieces.append(s[:cut].strip())
+            s = s[cut:].strip()
+        if s.strip():
+            pieces.append(s.strip())
+    return pieces
+
+
+def _common(paths: list[list[str]]) -> list[str]:
+    out: list[str] = []
+    for level in zip(*paths):
+        if len(set(level)) > 1:
+            break
+        out.append(level[0])
+    return out
+
+
+def _fold_short(sections):
+    """Joins runs of short sections (a card title and its one-line
+    summary, say) until each group is long enough to stand alone. Only
+    sections under the same top-level heading are joined, and a group
+    keeps only the headings its members share; the rest go into the text,
+    so a passage never sits under a heading it does not belong to."""
+    groups: list[list[tuple[list[str], str]]] = []
+    current: list[tuple[list[str], str]] = []
+    top = None
+
+    def close():
+        if not current:
+            return
+        if groups and (groups[-1][0][0][:1] or [""]) == [top] and sum(
+            len(t) for _, t in current
+        ) < MIN_SECTION:
+            groups[-1].extend(current)
+        else:
+            groups.append(list(current))
+        current.clear()
+
+    for sec in sections:
+        sec_top = sec[0][0] if sec[0] else ""
+        if sec_top != top:
+            close()
+            top = sec_top
+        current.append(sec)
+        if sum(len(t) for _, t in current) >= MIN_SECTION:
+            groups.append(list(current))
+            current.clear()
+    close()
+
+    folded = []
+    for group in groups:
+        path = _common([p for p, _ in group])
+        parts = []
+        for p, t in group:
+            extra = " > ".join(p[len(path):])
+            if extra and extra[-1] not in ".!?:":
+                extra += "."
+            parts.append(f"{extra} {t}" if extra else t)
+        folded.append((path, " ".join(parts)))
+    return folded
+
+
+def chunk_sections(
+    title: str, sections: list[tuple[list[str], str]]
+) -> list[str]:
+    """Chunks under CHUNK_CHARS, each starting with "Title > Heading".
+
+    Long sections are split between sentences, and each piece after the
+    first repeats the last sentence of the one before it when that fits
+    in OVERLAP.
+    """
+    chunks: list[str] = []
+    for path, text in _fold_short(sections):
+        prefix = " > ".join(([title] if title else []) + [h for h in path if h != title])
+        room = CHUNK_CHARS - len(prefix) - 1
+        body: list[str] = []
+        for piece in _pieces(text, room - OVERLAP):
+            if body and len(" ".join(body + [piece])) > room:
+                chunks.append("\n".join(filter(None, [prefix, " ".join(body)])))
+                tail = body[-1:] if len(body[-1]) <= OVERLAP else []
+                body = tail
+            body.append(piece)
+        if body:
+            chunks.append("\n".join(filter(None, [prefix, " ".join(body)])))
+    return chunks
 
 
 def _hash(source_url: str, chunk: str) -> str:
@@ -262,12 +430,14 @@ class Command(BaseCommand):
             except Exception as exc:
                 self._fail(f"page fetch failed: {u}: {exc}")
                 continue
-            text = scrub(html_to_text(r.text))
             title = ""
             m = re.search(r"<title>(.*?)</title>", r.text, re.I | re.S)
             if m:
                 title = clean_title(html.unescape(m.group(1)))
-            for c in chunk_text(text):
+            sections = [
+                (path, scrub(text)) for path, text in html_to_sections(r.text)
+            ]
+            for c in chunk_sections(title, sections):
                 yield u, title, c
             time.sleep(0.2)  # be polite to the site
 
@@ -275,15 +445,15 @@ class Command(BaseCommand):
         try:
             r = self._get(RESUME_URL)
             pages = PdfReader(BytesIO(r.content)).pages
-            text = " ".join(page.extract_text() or "" for page in pages)
+            text = "\n".join(page.extract_text() or "" for page in pages)
         except Exception as exc:
             self._fail(f"resume could not be read: {exc}")
             return
-        text = re.sub(r"\s+", " ", scrub(text)).strip()
-        if not text:
+        sections = text_to_sections(scrub(text))
+        if not sections:
             self._fail("resume has no extractable text")
             return
-        for c in chunk_text(text):
+        for c in chunk_sections(RESUME_TITLE, sections):
             yield RESUME_URL, RESUME_TITLE, c
 
     def _card_records(self):
@@ -326,7 +496,9 @@ class Command(BaseCommand):
             title = card.get("title")
             title = title.strip() if isinstance(title, str) else ""
             found += 1
-            for c in chunk_text(text):
+            # Most cards open with their own title; no need to say it twice.
+            head = "" if text.startswith(title) else title
+            for c in chunk_sections(head, [([], text)]):
                 yield url, title, c
         if not found:
             self._fail("cards.json had no usable cards")
