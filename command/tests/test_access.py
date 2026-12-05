@@ -90,9 +90,22 @@ class WhoAmITests(ConsoleTestCase):
         with self.assertLogs("command.authentication", "WARNING") as logs:
             self.assertRefused(token)
         output = "\n".join(logs.output)
-        self.assertIn("console sign-in refused: Signature verification failed", output)
+        self.assertIn("console sign-in refused: InvalidSignatureError", output)
         self.assertNotIn(token, output)
         self.assertNotIn(token.split(".")[2], output)
+
+    def test_refusal_log_carries_no_client_text(self):
+        # PyJWT quotes the kid as sent, so a newline in it could forge a log
+        # line of its own, and a huge kid would be logged in full.
+        kid = "x\nconsole sign-in accepted: me@aghoghomena.com " + "k" * 5000
+        with self.assertLogs("command.authentication", "WARNING") as logs:
+            self.assertRefused(make_token(kid=kid))
+        [record] = logs.records
+        message = record.getMessage()
+        self.assertNotIn("\n", message)
+        self.assertNotIn("sign-in accepted", message)
+        self.assertNotIn("kkkk", message)
+        self.assertLess(len(message), 200)
 
     def test_unknown_email_401(self):
         self.assertRefused(make_token("stranger@example.com"))

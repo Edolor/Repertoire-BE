@@ -11,7 +11,8 @@ from django.conf import settings
 
 
 class AccessDenied(Exception):
-    pass
+    """Its message is always our own text, never the client's, so it is
+    safe to log."""
 
 
 @dataclass(frozen=True)
@@ -69,7 +70,9 @@ def verify_access_jwt(token: str) -> AccessIdentity:
             leeway=30,
         )
     except jwt.PyJWTError as exc:
-        raise AccessDenied(str(exc)) from exc
+        # The type only: PyJWT quotes parts of the token, such as the kid,
+        # in its messages, and a newline there could forge a log line.
+        raise AccessDenied(type(exc).__name__) from exc
 
     email = claims["email"]
     if not isinstance(email, str) or not email:
