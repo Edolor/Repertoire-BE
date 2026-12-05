@@ -14,6 +14,7 @@ This repository contains the backend code for my portfolio, built using **Django
 - [API Rate Limiting](#api-rate-limiting)
 - [Static and Media Files](#static-and-media-files)
 - [Deployment](#deployment)
+- [Restoring from a backup](#restoring-from-a-backup)
 - [Contributing](#contributing)
 
 ## Project Overview
@@ -231,6 +232,20 @@ To deploy the backend using AWS or another cloud provider, follow these steps:
 3. Install Docker and Docker Compose.
 4. Set up environment variables and SSL certificates.
 5. Run the application using `docker-compose.prod.yml` as described in [Production Setup](#production-setup).
+
+## Restoring from a backup
+
+`scripts/dump_to_s3.sh` writes a JSON dump of the database to `s3://menaportfolio/database/`. It is a backup only: starting the containers runs migrations and never loads it. To restore one, pick the dump and load it by hand on the server:
+
+```bash
+aws s3 ls s3://menaportfolio/database/
+aws s3 cp s3://menaportfolio/database/<file> /tmp/restore.json
+sudo docker cp /tmp/restore.json app_backend_1:/home/app/web/restore.json
+sudo docker exec -i app_backend_1 python manage.py loaddata restore.json
+sudo docker exec -i app_backend_1 rm restore.json
+```
+
+Download it outside the app directory so it never ends up in a build. `loaddata` overwrites every row that has the same id as one in the dump; rows the dump does not contain are left as they are. The assistant's tables are not in the dump, so run `python manage.py ingest_site` afterwards to bring its documents back.
 
 ## Contributing
 

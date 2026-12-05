@@ -5,3 +5,12 @@ node_modules
 __pycache__
 **/__pycache__/
 .git
+
+# Database dumps and secrets stay out of the image. Uploads are kept in
+# Google Drive storage, so the local media/ copy is not needed either.
+db_backup.json
+backup.json
+*.key
+*.crt
+.env
+media/
