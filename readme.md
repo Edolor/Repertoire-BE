@@ -150,6 +150,8 @@ ASSISTANT_LLM=                   # empty: gateway when a key is set; "fake" for 
 
 Without `GOOGLE_API_KEY` (and without `ASSISTANT_LLM=fake`) the endpoint returns `503 {"error": "assistant_unavailable"}` and the rest of the API is unaffected. Other knobs (models, rate limits, daily token budget, retention) are in `base/settings.py`.
 
+Each reply's frames are listed at the top of `assistant/views.py`. Before the answer text, a `{"sources": [{"title": "...", "url": "..."}]}` frame lists the pages the answer drew on, in retrieval order: at most four, one per URL, and only `https` links on aghoghomena.com, www.aghoghomena.com or room.aghoghomena.com. The frame is left out when no link qualifies, and refused messages never carry one.
+
 Load site content with `python manage.py ingest_site`, check the configured models with `python manage.py assistant_models`, and remove old conversations with `python manage.py purge_conversations`.
 
 ## API Rate Limiting

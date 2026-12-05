@@ -12,10 +12,19 @@ means no model is configured or the gateway cannot be reached, and
 
   {"conversationId": "..."}      always first
   {"notice": "redacted: email"}  optional, before the answer
+  {"sources": [{"title": "...", "url": "..."}]}
+                                 optional, before the answer
+  {"stage": "generating"}        the model is about to answer
   {"text": "partial"}            zero or more
   {"refusal": "reason"}          terminal, replaces/aborts the answer
   {"error": "..."}               terminal, never leaks internals
   {"done": true}                 always last on success
+
+`sources` lists the pages the answer was grounded on, in retrieval order:
+at most four, one per URL, and only https links on aghoghomena.com,
+www.aghoghomena.com or room.aghoghomena.com, so text planted in indexed
+content can never put a foreign link in front of a visitor. The frame is
+left out when nothing qualifies, and a refused message never has one.
 """
 
 from __future__ import annotations
@@ -24,6 +33,7 @@ import json
 import logging
 import time
 import uuid
+from urllib.parse import urlparse
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -46,9 +56,16 @@ from .llm import (
 )
 from .models import Conversation, Message
 from .prompts import NO_CONTEXT, SYSTEM_PROMPT
-from .retrieval import build_context, retrieve
+from .retrieval import Retrieved, build_context, retrieve
 
 log = logging.getLogger("assistant")
+
+SOURCE_HOSTS = {
+    "aghoghomena.com",
+    "www.aghoghomena.com",
+    "room.aghoghomena.com",
+}
+MAX_SOURCES = 4
 
 
 def _sse(obj: dict) -> str:
@@ -79,6 +96,29 @@ def _history(conv: Conversation) -> list[LLMMessage]:
             history.append(LLMMessage(role="user", content=question.content))
             history.append(LLMMessage(role="model", content=answer.content))
     return history
+
+
+def _sources(items: list[Retrieved]) -> list[dict]:
+    """Links for the UI to show under the answer, best match first."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for r in items:
+        url = (r.source_url or "").strip()
+        if url in seen:
+            continue
+        try:
+            parts = urlparse(url)
+        except ValueError:
+            continue
+        # The whole netloc must be one of our hosts: no port, no user info.
+        if parts.scheme != "https" or parts.netloc.lower() not in SOURCE_HOSTS:
+            continue
+        seen.add(url)
+        title = (r.title or "").strip() or parts.path or "/"
+        out.append({"title": title, "url": url})
+        if len(out) == MAX_SOURCES:
+            break
+    return out
 
 
 def _text(value) -> str:
@@ -163,12 +203,15 @@ def message(request):
 
     context = build_context(items) or NO_CONTEXT
     system_prompt = SYSTEM_PROMPT.format(context=context)
+    sources = _sources(items)
 
     def event_stream():
         t0 = time.monotonic()
         yield _sse({"conversationId": str(conv.id)})
         if screen.notice:
             yield _sse({"notice": screen.notice})
+        if sources:
+            yield _sse({"sources": sources})
 
         full = ""
         aborted = False
