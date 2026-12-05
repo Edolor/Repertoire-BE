@@ -9,6 +9,7 @@ from .helpers import (
     ConsoleTestCase,
     access_settings,
     dev_settings,
+    make_owner,
     make_token,
 )
 
@@ -100,6 +101,12 @@ class WhoAmITests(ConsoleTestCase):
         response = self.get(make_token("Me@AghoghOmena.com"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json(), {"email": OWNER_EMAIL})
+
+    def test_two_accounts_differing_in_case_401(self):
+        # The lookup ignores case, so a second row would make the token
+        # ambiguous. Refuse it rather than sign in as whichever comes first.
+        make_owner("Me@aghoghomena.com")
+        self.assertRefused(make_token())
 
     def test_not_configured_503(self):
         for missing in ("CF_ACCESS_AUD", "CF_ACCESS_TEAM_DOMAIN"):

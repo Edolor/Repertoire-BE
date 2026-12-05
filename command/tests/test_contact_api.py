@@ -93,6 +93,24 @@ class ContactAPITests(DevConsoleTestCase):
         self.assertEqual(older.message, "First")
         self.assertFalse(AuditEntry.objects.exists())
 
+    def test_patch_cannot_rewrite_the_visitor_fields(self):
+        older, _ = make_contacts()
+        response = self.client.patch(
+            f"{CONTACTS}{older.pk}/",
+            {"read": True, "name": "x", "email": "x@example.test", "message": "x"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertTrue(response.json()["read"])
+        older.refresh_from_db()
+        self.assertEqual(
+            (older.name, older.email, older.message),
+            ("Older", "older@example.com", "First"),
+        )
+        self.assertIsNotNone(older.read_at)
+        entry = AuditEntry.objects.get()
+        self.assertLessEqual(set(entry.after), {"id", "created", "read_at"})
+
     def test_contact_delete_audited(self):
         older, newer = make_contacts()
         response = self.client.delete(f"{CONTACTS}{older.pk}/")
