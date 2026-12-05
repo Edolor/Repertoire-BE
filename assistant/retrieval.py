@@ -6,6 +6,7 @@ controls what the assistant can ground on.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -21,6 +22,15 @@ class Retrieved:
     title: str
     chunk: str
     distance: float
+
+
+TITLE_SUFFIX = re.compile(r"\s*\|\s*Aghoghomena Akasukpe\s*$")
+
+
+def clean_title(title: str) -> str:
+    """"Work | Aghoghomena Akasukpe" becomes "Work". Every page carries
+    the name, so it tells the model and the reader nothing."""
+    return TITLE_SUFFIX.sub("", re.sub(r"\s+", " ", title or "")).strip()
 
 
 def retrieve(query: str, k: int | None = None) -> list[Retrieved]:
@@ -53,7 +63,7 @@ def build_context(items: list[Retrieved]) -> str:
     # sees, and we do not want bracket citations in the answer.
     blocks = []
     for r in items:
-        head = r.title or r.source_url
+        head = clean_title(r.title) or r.source_url
         blocks.append(
             f"--- excerpt from {head} ({r.source_url}) ---\n{r.chunk}".strip()
         )

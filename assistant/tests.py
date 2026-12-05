@@ -479,6 +479,16 @@ class SourcesFrameTests(TestCase):
             ],
         )
 
+    def test_source_titles_drop_the_name_suffix(self):
+        frames = self._frames(
+            "what has Mena built?",
+            [("https://www.aghoghomena.com/work", "Work | Aghoghomena Akasukpe")],
+        )
+        self.assertEqual(
+            self._sources(frames),
+            [[{"title": "Work", "url": "https://www.aghoghomena.com/work"}]],
+        )
+
     def test_foreign_and_plain_http_links_are_dropped(self):
         frames = self._frames(
             "what has Mena built?",
@@ -567,6 +577,55 @@ class ContactScrubTests(TestCase):
 
         self.assertIn("me@aghoghomena.com", SYSTEM_PROMPT)
         self.assertIn("Never give a phone number", SYSTEM_PROMPT)
+
+
+EXTRACT_HTML = """<html><head><title>Work | Aghoghomena Akasukpe</title>
+<script>var x = "script text";</script><style>.a{}</style></head><body>
+<header><a>Skip to content</a> Work Writing About</header>
+<nav>Work Writing</nav>
+<main id="main">
+  <header><h1>Agent infrastructure</h1><p>The lede.</p></header>
+  <nav><span>On this page</span> 01 Section</nav>
+  <p>First paragraph<br>with a break.</p>
+  <button type="button">Full screen</button>
+  <span aria-hidden="true">decorative</span>
+  <div hidden>collapsed copy</div>
+  <aside><p>What this page leaves out.</p></aside>
+  <img src="x.png" alt="ignored"><p>After the image.</p>
+</main>
+<footer>What has Aghoghomena Akasukpe built with AI agents?</footer>
+</body></html>"""
+
+
+class ExtractionTests(TestCase):
+    def test_only_main_content_is_kept(self):
+        from .management.commands.ingest_site import html_to_text
+
+        text = html_to_text(EXTRACT_HTML)
+        self.assertEqual(
+            text,
+            "Agent infrastructure The lede. First paragraph with a break. "
+            "What this page leaves out. After the image.",
+        )
+
+    def test_page_without_main_falls_back_to_the_body(self):
+        from .management.commands.ingest_site import html_to_text
+
+        html = (
+            "<html><body><header>Menu</header><p>Body text.</p>"
+            "<button>Close</button><footer>Footer</footer></body></html>"
+        )
+        self.assertEqual(html_to_text(html), "Body text.")
+
+    def test_title_suffix_is_dropped(self):
+        from .retrieval import clean_title
+
+        self.assertEqual(clean_title("Work | Aghoghomena Akasukpe"), "Work")
+        self.assertEqual(
+            clean_title("Aghoghomena Akasukpe | Senior AI Engineer"),
+            "Aghoghomena Akasukpe | Senior AI Engineer",
+        )
+        self.assertEqual(clean_title("  Résumé "), "Résumé")
 
 
 def _tiny_pdf(text: str) -> bytes:
@@ -705,6 +764,20 @@ class IngestTests(TestCase):
         self.assertNotIn("437", chunk)
         self.assertNotIn("gmail", chunk)
         self.assertIn("me@aghoghomena.com", chunk)
+
+    def test_pages_are_indexed_from_main_with_a_clean_title(self):
+        page = (
+            "<html><title>Work | Aghoghomena Akasukpe</title><body>"
+            "<header>Skip to content Work Writing</header><main>"
+            "<p>Mena builds agent systems.</p></main>"
+            "<footer>Ask an AI about my work</footer></body></html>"
+        )
+        self._run(self._routes(page=_reply(page)))
+        doc = Document.objects.get(source_url="https://www.aghoghomena.com/work")
+        self.assertEqual(doc.title, "Work")
+        self.assertIn("Mena builds agent systems.", doc.chunk)
+        self.assertNotIn("Skip to content", doc.chunk)
+        self.assertNotIn("Ask an AI", doc.chunk)
 
     def test_card_phone_is_removed(self):
         self.cards["cards"][0]["text"] = "Call 437-962-3279 for Cavista."

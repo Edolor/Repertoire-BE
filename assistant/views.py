@@ -56,7 +56,7 @@ from .llm import (
 )
 from .models import Conversation, Message
 from .prompts import NO_CONTEXT, SYSTEM_PROMPT
-from .retrieval import Retrieved, build_context, retrieve
+from .retrieval import Retrieved, build_context, clean_title, retrieve
 
 log = logging.getLogger("assistant")
 
@@ -114,7 +114,7 @@ def _sources(items: list[Retrieved]) -> list[dict]:
         if parts.scheme != "https" or parts.netloc.lower() not in SOURCE_HOSTS:
             continue
         seen.add(url)
-        title = (r.title or "").strip() or parts.path or "/"
+        title = clean_title(r.title) or parts.path or "/"
         out.append({"title": title, "url": url})
         if len(out) == MAX_SOURCES:
             break

@@ -33,6 +33,7 @@ the new chunks start included and need curating again.
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import re
 import time
@@ -48,6 +49,7 @@ from pypdf import PdfReader
 
 from assistant.llm import LLMUnavailable, get_llm_client
 from assistant.models import Document
+from assistant.retrieval import clean_title
 
 SITE = "https://aghoghomena.com"
 SITEMAP = f"{SITE}/sitemap.xml"
@@ -77,34 +79,95 @@ def scrub_contact(text: str) -> str:
     return EMAIL.sub(PUBLIC_EMAIL, text)
 
 
+def scrub(text: str) -> str:
+    """Everything every source goes through before it is chunked."""
+    return scrub_contact(text)
+
+
+# Elements whose text is never content: controls and code. Their whole
+# subtree is dropped, along with anything marked aria-hidden.
+_NOT_TEXT = {
+    "nav", "button", "form", "dialog", "select", "script", "style",
+    "noscript", "svg", "template",
+}
+# Site chrome when it sits outside <main>. Inside <main> a <header> is the
+# article's own title block and an <aside> is a callout, so both stay.
+_CHROME = {"header", "footer", "aside"}
+# Elements with no end tag. They never open a subtree, so they never go
+# on the stack.
+_VOID = {
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+    "meta", "param", "source", "track", "wbr",
+}
+
+
 class _Text(HTMLParser):
-    _SKIP = {"script", "style", "noscript", "svg"}
+    """Visible text of a page, kept twice: from <main> and from <body>.
+
+    Every page on the site wraps its content in <main>, and everything
+    around it (the header, the menu, the footer with its suggested
+    questions) repeats on every page. Indexing only <main> keeps that
+    repeated text out of every chunk. A page with no <main> falls back to
+    the body.
+    """
 
     def __init__(self):
-        super().__init__()
-        self.out = StringIO()
-        self._skip = 0
+        super().__init__(convert_charrefs=True)
+        self.main = StringIO()
+        self.body = StringIO()
+        self.saw_main = False
+        # Open elements as (tag, drops_its_subtree, is_main).
+        self._stack: list[tuple[str, bool, bool]] = []
+
+    def _skipping(self) -> bool:
+        return any(skip for _, skip, _ in self._stack)
+
+    def _in_main(self) -> bool:
+        return any(is_main for _, _, is_main in self._stack)
 
     def handle_starttag(self, tag, attrs):
-        if tag in self._SKIP:
-            self._skip += 1
+        if tag in _VOID:
+            return
+        a = dict(attrs)
+        skip = (
+            tag in _NOT_TEXT
+            or (tag in _CHROME and not self._in_main())
+            or (a.get("aria-hidden") or "").lower() == "true"
+            or "hidden" in a
+        )
+        is_main = tag == "main"
+        if is_main:
+            self.saw_main = True
+        self._stack.append((tag, skip, is_main))
+
+    def handle_startendtag(self, tag, attrs):
+        pass
 
     def handle_endtag(self, tag):
-        if tag in self._SKIP and self._skip:
-            self._skip -= 1
+        # Close back to the matching element. Browsers forgive a missing
+        # </p> or </li>, so the parser has to as well.
+        for i in range(len(self._stack) - 1, -1, -1):
+            if self._stack[i][0] == tag:
+                del self._stack[i:]
+                return
 
     def handle_data(self, data):
-        if not self._skip and data.strip():
-            self.out.write(data.strip() + " ")
+        if not data.strip() or self._skipping():
+            return
+        self.body.write(data.strip() + " ")
+        if self._in_main():
+            self.main.write(data.strip() + " ")
 
 
 def html_to_text(html: str) -> str:
     p = _Text()
     try:
         p.feed(html)
+        p.close()
     except Exception:
         return ""
-    return re.sub(r"\s+", " ", p.out.getvalue()).strip()
+    raw = p.main.getvalue() if p.saw_main else p.body.getvalue()
+    return re.sub(r"\s+", " ", raw).strip()
 
 
 def chunk_text(text: str) -> list[str]:
@@ -186,11 +249,11 @@ class Command(BaseCommand):
             except Exception as exc:
                 self._fail(f"page fetch failed: {u}: {exc}")
                 continue
-            text = PHONE.sub("", html_to_text(r.text))
+            text = scrub(html_to_text(r.text))
             title = ""
             m = re.search(r"<title>(.*?)</title>", r.text, re.I | re.S)
             if m:
-                title = re.sub(r"\s+", " ", m.group(1)).strip()
+                title = clean_title(html.unescape(m.group(1)))
             for c in chunk_text(text):
                 yield u, title, c
             time.sleep(0.2)  # be polite to the site
@@ -203,7 +266,7 @@ class Command(BaseCommand):
         except Exception as exc:
             self._fail(f"resume could not be read: {exc}")
             return
-        text = re.sub(r"\s+", " ", scrub_contact(text)).strip()
+        text = re.sub(r"\s+", " ", scrub(text)).strip()
         if not text:
             self._fail("resume has no extractable text")
             return
@@ -243,7 +306,7 @@ class Command(BaseCommand):
             text = card.get("text")
             if not isinstance(text, str):
                 text = ""
-            text = re.sub(r"\s+", " ", PHONE.sub("", text)).strip()
+            text = re.sub(r"\s+", " ", scrub(text)).strip()
             if not text:
                 self.stderr.write(f"  skip empty card {url}")
                 continue
