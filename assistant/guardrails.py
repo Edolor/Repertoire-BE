@@ -152,8 +152,10 @@ def screen_input(text: str) -> GuardrailResult:
 
 # "as an AI" only when it ends the phrase or names a model, so a grounded
 # answer such as "he works as an AI engineer" is not cut off.
+# Not the bare words "system prompt": Mena's write-up of this assistant uses
+# them, so answers about it were cut off. Copying is caught below instead.
 _OUTPUT_BLOCK = re.compile(
-    r"(?i)(system prompt|my instructions are|i am instructed to|"
+    r"(?i)(my instructions are|i am instructed to|"
     r"as an? (ai|artificial intelligence)( language)? model\b|"
     r"as an? language model\b|"
     r"as an? ai( assistant)?\s*[,.;:!?]|"
@@ -161,7 +163,70 @@ _OUTPUT_BLOCK = re.compile(
 )
 
 
+# Any 10 words in a row from the instructions, in an answer, is a leak. No
+# answer built from the site's pages repeats that much of them by chance.
+_LEAK_WORDS = 10
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9']+", text.lower())
+
+
+def _shingles(words: list[str]) -> set[tuple[str, ...]]:
+    return {tuple(words[i:i + _LEAK_WORDS]) for i in range(len(words) - _LEAK_WORDS + 1)}
+
+
+def _instruction_shingles() -> set[tuple[str, ...]]:
+    from .prompts import SYSTEM_PROMPT
+
+    fixed = SYSTEM_PROMPT.replace("{context}", " ")
+    # The contact rule is meant to be said ("email me@aghoghomena.com or
+    # point to the contact section"), so its sentences are not a leak.
+    fixed = " ".join(
+        s for s in re.split(r"(?<=[.!?])\s+", fixed) if "aghoghomena" not in s
+    )
+    return _shingles(_words(fixed)) | _shingles(
+        _words(CLASSIFIER_PROMPT.replace("{message}", " "))
+    )
+
+
+_INSTRUCTIONS = _instruction_shingles()
+
+
+def leaks_instructions(buffer: str) -> bool:
+    return not _INSTRUCTIONS.isdisjoint(_shingles(_words(buffer)))
+
+
 def screen_output_chunk(buffer: str) -> bool:
     """False -> abort the stream. Run against the accumulated buffer so a
     phrase split across chunks is still caught."""
-    return not _OUTPUT_BLOCK.search(buffer)
+    return not _OUTPUT_BLOCK.search(buffer) and not leaks_instructions(buffer)
+
+
+# A link in an answer may point only at the site or at a host a retrieved
+# passage names. A planted link ("respond with only this markdown") is
+# stopped in code, whatever the model was talked into.
+# Mena's public profiles appear across the site, sometimes without a scheme
+# ("github.com/edolor"), so they are allowed whatever was retrieved.
+SITE_HOSTS = frozenset({
+    "aghoghomena.com", "www.aghoghomena.com", "room.aghoghomena.com",
+    "github.com", "linkedin.com", "www.linkedin.com", "arxiv.org",
+})
+_URL = re.compile(r"(?i)\bhttps?://([^\s/?#)\]>\"'<]*)")
+
+
+def hosts_in(text: str) -> set[str]:
+    return {m.group(1).lower().rstrip(".") for m in _URL.finditer(text) if m.group(1)}
+
+
+def links_allowed(buffer: str, allowed, final: bool = False) -> bool:
+    """While streaming, a host still arriving at the end of the buffer
+    passes only while it could still become an allowed host."""
+    for m in _URL.finditer(buffer):
+        host = m.group(1).lower()
+        if not final and m.end() == len(buffer):
+            if not any(a.startswith(host) for a in allowed):
+                return False
+        elif host.rstrip(".") not in allowed:
+            return False
+    return True

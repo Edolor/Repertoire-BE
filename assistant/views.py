@@ -46,6 +46,9 @@ from . import ratelimit
 from .guardrails import (
     redact_pii,
     screen_input,
+    SITE_HOSTS,
+    hosts_in,
+    links_allowed,
     screen_output_chunk,
 )
 from .llm import (
@@ -204,6 +207,7 @@ def message(request):
     context = build_context(items) or NO_CONTEXT
     system_prompt = SYSTEM_PROMPT.format(context=context)
     sources = _sources(items)
+    link_hosts = SITE_HOSTS | hosts_in(context)
 
     def event_stream():
         t0 = time.monotonic()
@@ -239,13 +243,20 @@ def message(request):
                 if not chunk.text:
                     continue
                 candidate = full + chunk.text
-                if not screen_output_chunk(candidate):
+                if not screen_output_chunk(candidate) or not links_allowed(
+                    candidate, link_hosts
+                ):
                     aborted = True
                     yield _sse({"refusal": "Response blocked."})
                     break
                 full = candidate
                 yield _sse({"text": chunk.text})
 
+            if not aborted and not links_allowed(full, link_hosts, final=True):
+                # A link that looked like the start of an allowed host and
+                # ended the answer somewhere else.
+                aborted = True
+                yield _sse({"refusal": "Response blocked."})
             if aborted:
                 reason = "aborted_mid_stream"
                 Conversation.objects.filter(pk=conv.pk).update(
