@@ -61,6 +61,21 @@ CHUNK_CHARS = 1500
 OVERLAP = 200
 SKIP_PATH = re.compile(r"\.(xml|json|png|jpg|svg|ico|pdf)$", re.I)
 
+# Contact details the assistant may give out. Mena chose: the site's email
+# yes, a phone number never. Scrubbing the text before it is stored means
+# the model never sees the number, so no question can talk it into one.
+PUBLIC_EMAIL = "me@aghoghomena.com"
+PHONE = re.compile(
+    r"(?<![\w+])(?:\+?\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?!\w)"
+)
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def scrub_contact(text: str) -> str:
+    """Phone numbers removed, any email address replaced by the public one."""
+    text = PHONE.sub("", text)
+    return EMAIL.sub(PUBLIC_EMAIL, text)
+
 
 class _Text(HTMLParser):
     _SKIP = {"script", "style", "noscript", "svg"}
@@ -171,7 +186,7 @@ class Command(BaseCommand):
             except Exception as exc:
                 self._fail(f"page fetch failed: {u}: {exc}")
                 continue
-            text = html_to_text(r.text)
+            text = PHONE.sub("", html_to_text(r.text))
             title = ""
             m = re.search(r"<title>(.*?)</title>", r.text, re.I | re.S)
             if m:
@@ -188,7 +203,7 @@ class Command(BaseCommand):
         except Exception as exc:
             self._fail(f"resume could not be read: {exc}")
             return
-        text = re.sub(r"\s+", " ", text).strip()
+        text = re.sub(r"\s+", " ", scrub_contact(text)).strip()
         if not text:
             self._fail("resume has no extractable text")
             return
@@ -228,7 +243,7 @@ class Command(BaseCommand):
             text = card.get("text")
             if not isinstance(text, str):
                 text = ""
-            text = re.sub(r"\s+", " ", text).strip()
+            text = re.sub(r"\s+", " ", PHONE.sub("", text)).strip()
             if not text:
                 self.stderr.write(f"  skip empty card {url}")
                 continue

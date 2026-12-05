@@ -545,6 +545,30 @@ class PromptTests(TestCase):
         self.assertTrue(text.rstrip().endswith("site text"))
 
 
+class ContactScrubTests(TestCase):
+    def test_phone_numbers_go_and_other_numbers_stay(self):
+        from .management.commands.ingest_site import scrub_contact
+
+        for phone in ("+1 (437) 962-3279", "437-962-3279", "(437) 962 3279", "4379623279"):
+            self.assertEqual(scrub_contact(f"a {phone} b").split(), ["a", "b"], phone)
+        for kept in ("arXiv:2611.13595", "2023 \u2013 2024", "$35,000", "80%", "PST 2025"):
+            self.assertEqual(scrub_contact(kept), kept)
+
+    def test_any_email_becomes_the_public_address(self):
+        from .management.commands.ingest_site import scrub_contact
+
+        self.assertEqual(
+            scrub_contact("write to a.b+c@gmail.com today"),
+            "write to me@aghoghomena.com today",
+        )
+
+    def test_prompt_allows_the_email_and_rules_out_phone_numbers(self):
+        from .prompts import SYSTEM_PROMPT
+
+        self.assertIn("me@aghoghomena.com", SYSTEM_PROMPT)
+        self.assertIn("Never give a phone number", SYSTEM_PROMPT)
+
+
 def _tiny_pdf(text: str) -> bytes:
     """A one-page PDF with `text` in Helvetica, offsets and all."""
     stream = f"BT /F1 12 Tf 20 100 Td ({text}) Tj ET".encode("latin-1")
@@ -670,6 +694,24 @@ class IngestTests(TestCase):
         self.assertTrue(all(d.embedding is not None for d in by_url.values()))
         # The PDF listed in the sitemap is read once, as the résumé source.
         self.assertEqual(self.fetched.count(ingest.RESUME_URL), 1)
+
+    def test_resume_phone_is_removed_and_email_is_the_public_one(self):
+        from .management.commands import ingest_site as ingest
+
+        pdf = _tiny_pdf("Mena someone@gmail.com +1 (437) 962-3279 resume")
+        self._run(self._routes(resume=_reply(pdf)))
+        chunk = Document.objects.get(source_url=ingest.RESUME_URL).chunk
+        self.assertNotIn("962", chunk)
+        self.assertNotIn("437", chunk)
+        self.assertNotIn("gmail", chunk)
+        self.assertIn("me@aghoghomena.com", chunk)
+
+    def test_card_phone_is_removed(self):
+        self.cards["cards"][0]["text"] = "Call 437-962-3279 for Cavista."
+        self._run(self._routes())
+        chunk = Document.objects.get(source_url=CARD_URL).chunk
+        self.assertNotIn("962", chunk)
+        self.assertIn("Cavista", chunk)
 
     def test_rerun_changes_nothing(self):
         self._run(self._routes())
