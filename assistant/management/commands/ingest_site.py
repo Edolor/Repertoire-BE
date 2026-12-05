@@ -2,16 +2,29 @@
 Idempotent RAG ingestion: a CLI with --dry-run and a pre-change
 snapshot.
 
-Sources:
-  1. Prose pages: crawl the published sitemap (https://aghoghomena.com/
-     sitemap.xml) and extract visible text. Keeps this command ignorant
-     of frontend internals; the live site is the source of truth.
-  2. Structured data: about.Experience / about.Honour / project.Project
-     read directly from this project's ORM (no self-HTTP).
+Sources, all read over HTTP from what is published (the live site is the
+source of truth, so work taken off the site leaves the index too):
+  1. Pages: crawl the published sitemap (https://aghoghomena.com/
+     sitemap.xml, whose entries are on www.aghoghomena.com) and extract
+     visible text.
+  2. Résumé: the public PDF, text extracted with pypdf.
+  3. Reading room: the cards at https://room.aghoghomena.com/cards.json,
+     {"version": 1, "cards": [{"url", "title", "text"}]}, one source per
+     card. Cards that point off room.aghoghomena.com are skipped.
+
+The database's own Experience / Honour / Project rows are not read: they
+still hold work that was taken off the site.
+
+Everything is fetched before anything is written. If any source cannot
+be read (network error, non-200, bad JSON, a wrong cards version, a PDF
+with no text) or yields nothing at all (an empty sitemap, no usable
+cards), the command changes nothing and exits non-zero, so an outage
+never wipes part of the index.
 
 Idempotency: each chunk's content_hash = sha256(source_url + chunk).
 Unchanged chunks are skipped (no re-embed, no API spend). Chunks whose
-source no longer produces them are deleted. The curation flag
+source no longer produces them, including sources that are gone
+altogether, are deleted; --dry-run lists them instead. The curation flag
 (is_embedded) set in the admin is preserved across re-ingests while the
 chunk's text is unchanged. Editing a page changes its chunks' hashes, so
 the new chunks start included and need curating again.
@@ -24,13 +37,14 @@ import json
 import re
 import time
 from html.parser import HTMLParser
-from io import StringIO
+from io import BytesIO, StringIO
 from urllib.parse import urlparse
 from xml.etree import ElementTree
 
 import requests
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
+from pypdf import PdfReader
 
 from assistant.llm import LLMUnavailable, get_llm_client
 from assistant.models import Document
@@ -38,6 +52,11 @@ from assistant.models import Document
 SITE = "https://aghoghomena.com"
 SITEMAP = f"{SITE}/sitemap.xml"
 SITE_HOSTS = {"aghoghomena.com", "www.aghoghomena.com"}
+RESUME_URL = "https://www.aghoghomena.com/AkasukpeAghoghomena-Resume.pdf"
+RESUME_TITLE = "Résumé"
+ROOM_HOST = "room.aghoghomena.com"
+CARDS_URL = f"https://{ROOM_HOST}/cards.json"
+CARDS_VERSION = 1
 CHUNK_CHARS = 1500
 OVERLAP = 200
 SKIP_PATH = re.compile(r"\.(xml|json|png|jpg|svg|ico|pdf)$", re.I)
@@ -104,13 +123,21 @@ class Command(BaseCommand):
 
     # ---- source collection ------------------------------------------------
 
+    def _fail(self, msg: str):
+        self.stderr.write(msg)
+        self.failures.append(msg)
+
+    def _get(self, url: str) -> requests.Response:
+        r = requests.get(url, timeout=20)
+        if r.status_code != 200:
+            raise OSError(f"HTTP {r.status_code}")
+        return r
+
     def _sitemap_urls(self) -> list[str]:
         try:
-            r = requests.get(SITEMAP, timeout=20)
-            r.raise_for_status()
+            r = self._get(SITEMAP)
         except Exception as exc:
-            self.stderr.write(f"sitemap fetch failed: {exc}")
-            self.fetch_failed = True
+            self._fail(f"sitemap fetch failed: {exc}")
             return []
         urls = []
         try:
@@ -124,15 +151,14 @@ class Command(BaseCommand):
                     elif parts.path.lower().endswith(".xml"):
                         # A nested sitemap is not read, so its pages are
                         # unseen rather than gone.
-                        self.stderr.write(f"  skip nested sitemap {u}")
-                        self.fetch_failed = True
+                        self._fail(f"nested sitemap not read: {u}")
                     elif not SKIP_PATH.search(parts.path):
                         urls.append(u)
         except ElementTree.ParseError as exc:
-            self.stderr.write(f"sitemap parse failed: {exc}")
-            self.fetch_failed = True
+            self._fail(f"sitemap parse failed: {exc}")
+            return []
         if not urls:
-            self.fetch_failed = True
+            self._fail("sitemap listed no pages")
         return sorted(set(urls))
 
     def _page_records(self, limit: int):
@@ -141,11 +167,9 @@ class Command(BaseCommand):
             urls = urls[:limit]
         for u in urls:
             try:
-                r = requests.get(u, timeout=20)
-                r.raise_for_status()
+                r = self._get(u)
             except Exception as exc:
-                self.stderr.write(f"  skip {u}: {exc}")
-                self.fetch_failed = True
+                self._fail(f"page fetch failed: {u}: {exc}")
                 continue
             text = html_to_text(r.text)
             title = ""
@@ -156,34 +180,65 @@ class Command(BaseCommand):
                 yield u, title, c
             time.sleep(0.2)  # be polite to the site
 
-    def _orm_records(self):
-        from about.models import Experience, Honour
-        from project.models import Project
+    def _resume_records(self):
+        try:
+            r = self._get(RESUME_URL)
+            pages = PdfReader(BytesIO(r.content)).pages
+            text = " ".join(page.extract_text() or "" for page in pages)
+        except Exception as exc:
+            self._fail(f"resume could not be read: {exc}")
+            return
+        text = re.sub(r"\s+", " ", text).strip()
+        if not text:
+            self._fail("resume has no extractable text")
+            return
+        for c in chunk_text(text):
+            yield RESUME_URL, RESUME_TITLE, c
 
-        for e in Experience.objects.all():
-            url = f"{SITE}/about#experience-{e.pk}"
-            txt = (
-                f"{e.get_type_display()}: {e.institution} ({e.location}). "
-                f"{e.about}. {e.start_date} to {e.end_date or 'present'}."
+    def _card_records(self):
+        try:
+            data = self._get(CARDS_URL).json()
+        except Exception as exc:
+            self._fail(f"cards fetch failed: {exc}")
+            return
+        if not isinstance(data, dict) or data.get("version") != CARDS_VERSION:
+            got = data.get("version") if isinstance(data, dict) else None
+            self._fail(
+                f"cards.json version {got!r} is not {CARDS_VERSION}; "
+                "update ingest_site before ingesting it"
             )
-            yield url, f"{e.institution} - {e.about}", txt
-
-        for h in Honour.objects.all():
-            url = f"{SITE}/about#honour-{h.pk}"
-            txt = (
-                f"{h.get_type_display()}: {h.title}. {h.about}. "
-                f"{h.sub_about}. Issued {h.issue_date}."
-            )
-            yield url, h.title, txt
-
-        for p in Project.objects.all():
-            url = p.live_url or f"{SITE}/work"
-            txt = (
-                f"Project: {p.title}. {p.description} "
-                f"Domain: {p.get_domain_display()}. Role: {p.get_role_display()}."
-            )
-            for c in chunk_text(txt):
-                yield url, p.title, c
+            return
+        cards = data.get("cards")
+        if not isinstance(cards, list):
+            self._fail("cards.json has no cards list")
+            return
+        found = 0
+        for card in cards:
+            if not isinstance(card, dict):
+                self.stderr.write("  skip card that is not an object")
+                continue
+            url = card.get("url")
+            url = url.strip() if isinstance(url, str) else ""
+            parts = urlparse(url)
+            # Only cards that live in the reading room. The netloc must be
+            # the host itself, with no port or user info.
+            if parts.scheme != "https" or parts.netloc.lower() != ROOM_HOST:
+                self.stderr.write(f"  skip card off {ROOM_HOST}: {url!r}")
+                continue
+            text = card.get("text")
+            if not isinstance(text, str):
+                text = ""
+            text = re.sub(r"\s+", " ", text).strip()
+            if not text:
+                self.stderr.write(f"  skip empty card {url}")
+                continue
+            title = card.get("title")
+            title = title.strip() if isinstance(title, str) else ""
+            found += 1
+            for c in chunk_text(text):
+                yield url, title, c
+        if not found:
+            self._fail("cards.json had no usable cards")
 
     # ---- main -------------------------------------------------------------
 
@@ -206,9 +261,15 @@ class Command(BaseCommand):
         except LLMUnavailable as exc:
             raise CommandError(str(exc)) from exc
 
-        self.fetch_failed = False
+        self.failures: list[str] = []
         records = list(self._page_records(opts["limit"]))
-        records += list(self._orm_records())
+        records += list(self._resume_records())
+        records += list(self._card_records())
+        if self.failures:
+            raise CommandError(
+                f"{len(self.failures)} source(s) could not be read, so "
+                "nothing was changed: " + "; ".join(self.failures)
+            )
         self.stdout.write(f"collected {len(records)} chunk(s)")
 
         seen: set[str] = set()
@@ -240,15 +301,22 @@ class Command(BaseCommand):
 
         stale = Document.objects.exclude(content_hash__in=seen)
         stale_n = stale.count()
-        # A page that could not be fetched is not a page that was removed.
-        # Keep its chunks until a run that reads every page.
-        if self.fetch_failed or opts["limit"]:
+        # A capped run did not read every page, so what it did not see is
+        # unseen, not gone.
+        if opts["limit"]:
             self.stderr.write(
                 f"kept {stale_n} unseen chunk(s): not every page was read"
             )
             stale_n = 0
-        elif not dry:
-            stale.delete()
+        else:
+            counts: dict[str, int] = {}
+            for url in stale.values_list("source_url", flat=True):
+                counts[url] = counts.get(url, 0) + 1
+            for url, n in sorted(counts.items()):
+                verb = "would delete" if dry else "delete"
+                self.stdout.write(f"  {verb} {n} chunk(s) from {url}")
+            if not dry:
+                stale.delete()
 
         self.stdout.write(
             self.style.SUCCESS(

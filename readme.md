@@ -152,7 +152,15 @@ Without `GOOGLE_API_KEY` (and without `ASSISTANT_LLM=fake`) the endpoint returns
 
 Each reply's frames are listed at the top of `assistant/views.py`. Before the answer text, a `{"sources": [{"title": "...", "url": "..."}]}` frame lists the pages the answer drew on, in retrieval order: at most four, one per URL, and only `https` links on aghoghomena.com, www.aghoghomena.com or room.aghoghomena.com. The frame is left out when no link qualifies, and refused messages never carry one.
 
-Load site content with `python manage.py ingest_site`, check the configured models with `python manage.py assistant_models`, and remove old conversations with `python manage.py purge_conversations`.
+Load site content with `python manage.py ingest_site` (add `--dry-run` to see what would change). It reads three published sources and nothing from the database, so work taken off the site leaves the assistant too:
+
+1. The pages listed in https://aghoghomena.com/sitemap.xml.
+2. The résumé PDF at https://www.aghoghomena.com/AkasukpeAghoghomena-Resume.pdf.
+3. The reading-room cards at https://room.aghoghomena.com/cards.json (`{"version": 1, "cards": [{"url", "title", "text"}]}`). Cards whose URL is not on room.aghoghomena.com are skipped, and any other version stops the run.
+
+Everything is fetched before anything is written. If any source cannot be read, the command changes nothing and exits non-zero. Chunks from sources that no longer produce them are deleted on a full run and listed on a dry run.
+
+Check the configured models with `python manage.py assistant_models`, and remove old conversations with `python manage.py purge_conversations`.
 
 ## API Rate Limiting
 

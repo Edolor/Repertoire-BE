@@ -545,89 +545,303 @@ class PromptTests(TestCase):
         self.assertTrue(text.rstrip().endswith("site text"))
 
 
+def _tiny_pdf(text: str) -> bytes:
+    """A one-page PDF with `text` in Helvetica, offsets and all."""
+    stream = f"BT /F1 12 Tf 20 100 Td ({text}) Tj ET".encode("latin-1")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 144] "
+        b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = b"%PDF-1.4\n"
+    offsets = []
+    for n, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % n + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    for off in offsets:
+        out += b"%010d 00000 n \n" % off
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\n" % (len(objects) + 1)
+    out += b"startxref\n%d\n" % xref
+    return out + b"%%EOF\n"
+
+
+def _reply(body, status=200):
+    if isinstance(body, str):
+        body = body.encode("utf-8")
+    r = mock.Mock(status_code=status, content=body)
+    r.text = body.decode("utf-8", "replace")
+    r.json = lambda: json.loads(body)
+    return r
+
+
+SITEMAP_XML = (
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+    "<url><loc>https://www.aghoghomena.com/work</loc></url>"
+    "<url><loc>https://www.aghoghomena.com/AkasukpeAghoghomena-Resume.pdf</loc></url>"
+    "</urlset>"
+)
+PAGE_HTML = "<html><title>Work</title><p>Mena builds agent systems.</p></html>"
+CARD_URL = "https://room.aghoghomena.com/experience/cavista"
+
+
 @override_settings(ASSISTANT_LLM="fake")
 class IngestTests(TestCase):
+    MODULE = "assistant.management.commands.ingest_site"
+
     def setUp(self):
         reset_llm_client()
+        sleep = mock.patch(f"{self.MODULE}.time.sleep")
+        sleep.start()
+        self.addCleanup(sleep.stop)
+        self.cards = {
+            "version": 1,
+            "cards": [
+                {"url": CARD_URL, "title": "Cavista", "text": "Cavista card."}
+            ],
+        }
+
+    def _routes(self, **overrides):
+        from .management.commands import ingest_site as ingest
+
+        routes = {
+            ingest.SITEMAP: _reply(SITEMAP_XML),
+            "https://www.aghoghomena.com/work": _reply(PAGE_HTML),
+            ingest.RESUME_URL: _reply(_tiny_pdf("Mena Akasukpe resume text")),
+            ingest.CARDS_URL: _reply(json.dumps(self.cards)),
+        }
+        names = {
+            "sitemap": ingest.SITEMAP,
+            "page": "https://www.aghoghomena.com/work",
+            "resume": ingest.RESUME_URL,
+            "cards": ingest.CARDS_URL,
+        }
+        for key, value in overrides.items():
+            routes[names[key]] = value
+        return routes
+
+    def _run(self, routes, *args):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        def get(url, timeout=None):
+            reply = routes.get(url)
+            if reply is None:
+                raise AssertionError(f"unexpected fetch {url}")
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        out, err = StringIO(), StringIO()
+        with mock.patch(f"{self.MODULE}.requests.get", side_effect=get) as m:
+            try:
+                call_command("ingest_site", *args, stdout=out, stderr=err)
+            finally:
+                self.fetched = [c.args[0] for c in m.call_args_list]
+        return out.getvalue(), err.getvalue()
+
+    def _old_doc(self, url="https://aghoghomena.com/old", key="old-chunk"):
+        return Document.objects.create(
+            source_url=url,
+            chunk="kept",
+            content_hash=key,
+            embedding=[0.01] * 768,
+        )
+
+    def test_ingests_pages_resume_and_cards(self):
+        from .management.commands import ingest_site as ingest
+
+        self._run(self._routes())
+        by_url = {d.source_url: d for d in Document.objects.all()}
+        self.assertEqual(
+            set(by_url),
+            {"https://www.aghoghomena.com/work", ingest.RESUME_URL, CARD_URL},
+        )
+        self.assertEqual(by_url[ingest.RESUME_URL].title, "Résumé")
+        self.assertIn("Mena Akasukpe resume text", by_url[ingest.RESUME_URL].chunk)
+        self.assertEqual(by_url[CARD_URL].title, "Cavista")
+        self.assertEqual(by_url[CARD_URL].chunk, "Cavista card.")
+        self.assertEqual(by_url["https://www.aghoghomena.com/work"].title, "Work")
+        self.assertTrue(all(d.embedding is not None for d in by_url.values()))
+        # The PDF listed in the sitemap is read once, as the résumé source.
+        self.assertEqual(self.fetched.count(ingest.RESUME_URL), 1)
+
+    def test_rerun_changes_nothing(self):
+        self._run(self._routes())
+        before = set(Document.objects.values_list("content_hash", flat=True))
+        out, _ = self._run(self._routes())
+        self.assertIn("created=0", out)
+        self.assertIn("deleted_stale=0", out)
+        after = set(Document.objects.values_list("content_hash", flat=True))
+        self.assertEqual(before, after)
+
+    def test_cards_outside_the_reading_room_are_skipped(self):
+        good = "https://room.aghoghomena.com/writing/note"
+        self.cards["cards"] += [
+            {"url": "http://room.aghoghomena.com/plain", "text": "x"},
+            {"url": "https://evil.example/room", "text": "x"},
+            {"url": "https://room.aghoghomena.com.evil.example/a", "text": "x"},
+            {"url": "https://room.aghoghomena.com:8443/a", "text": "x"},
+            {"url": "https://x@room.aghoghomena.com/a", "text": "x"},
+            {"url": "https://www.aghoghomena.com/not-room", "text": "x"},
+            {"url": 7, "text": "x"},
+            {"url": "https://room.aghoghomena.com/empty", "text": "  "},
+            {"url": "https://room.aghoghomena.com/no-text"},
+            "not a card",
+            {"url": good, "title": "Note", "text": "A note.", "tags": ["new"]},
+        ]
+        self._run(self._routes())
+        room = set(
+            Document.objects.filter(
+                source_url__contains="room."
+            ).values_list("source_url", flat=True)
+        )
+        self.assertEqual(room, {CARD_URL, good})
+
+    def test_wrong_cards_version_fails_loudly(self):
+        from django.core.management import CommandError
+
+        self._old_doc()
+        for version in (2, None, "1"):
+            self.cards["version"] = version
+            with self.assertRaises(CommandError) as ctx:
+                self._run(self._routes())
+            self.assertIn("version", str(ctx.exception))
+        self.assertEqual(
+            list(Document.objects.values_list("content_hash", flat=True)),
+            ["old-chunk"],
+        )
+
+    def test_orm_rows_are_not_ingested(self):
+        import datetime
+
+        from about.models import Experience
+        from project.models import Project
+
+        Experience.objects.create(
+            type="w",
+            start_date=datetime.date(2020, 1, 1),
+            institution="Removed Employer",
+            location="Nowhere",
+            about="a role taken off the site",
+        )
+        Project.objects.create(
+            title="Removed Project",
+            description="a project taken off the site",
+            created=datetime.date(2020, 1, 1),
+            thumbnail="projects/removed.png",
+            domain="ml",
+        )
+        # What the old ORM source wrote, still in the index.
+        self._old_doc("https://aghoghomena.com/about#experience-1", "orm-exp")
+        self._old_doc("https://aghoghomena.com/work", "orm-project")
+
+        self._run(self._routes())
+        self.assertFalse(
+            Document.objects.filter(content_hash__in=["orm-exp", "orm-project"])
+        )
+        for doc in Document.objects.all():
+            self.assertNotIn("Removed", doc.chunk)
+            self.assertNotIn("#experience-", doc.source_url)
+
+    def test_dry_run_lists_vanished_sources_and_keeps_them(self):
+        self._old_doc("https://aghoghomena.com/gone", "gone-1")
+        out, _ = self._run(self._routes(), "--dry-run")
+        self.assertIn(
+            "would delete 1 chunk(s) from https://aghoghomena.com/gone", out
+        )
+        self.assertIn("deleted_stale=1", out)
+        self.assertEqual(Document.objects.count(), 1)
+
+        out, _ = self._run(self._routes())
+        self.assertIn("delete 1 chunk(s) from https://aghoghomena.com/gone", out)
+        self.assertFalse(Document.objects.filter(content_hash="gone-1").exists())
+
+    def test_one_failing_source_changes_nothing(self):
+        from django.core.management import CommandError
+
+        cases = {
+            "sitemap down": {"sitemap": OSError("offline")},
+            "sitemap 500": {"sitemap": _reply("", status=500)},
+            "page 404": {"page": _reply("", status=404)},
+            "page down": {"page": OSError("offline")},
+            "resume 404": {"resume": _reply("", status=404)},
+            "resume not a pdf": {"resume": _reply(b"<html>nope</html>")},
+            "resume without text": {"resume": _reply(_tiny_pdf(""))},
+            "cards down": {"cards": OSError("offline")},
+            "cards 503": {"cards": _reply("", status=503)},
+            "cards bad json": {"cards": _reply("{not json")},
+            "cards not a list": {
+                "cards": _reply(json.dumps({"version": 1, "cards": {}}))
+            },
+            "no usable cards": {
+                "cards": _reply(json.dumps({"version": 1, "cards": []}))
+            },
+        }
+        self._old_doc()
+        for name, override in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(CommandError) as ctx:
+                    self._run(self._routes(**override))
+                self.assertIn("nothing was changed", str(ctx.exception))
+                self.assertEqual(
+                    list(Document.objects.values_list("content_hash", flat=True)),
+                    ["old-chunk"],
+                )
 
     def test_failed_fetch_keeps_existing_chunks(self):
         from io import StringIO
-        from unittest import mock
 
-        from django.core.management import call_command
+        from django.core.management import CommandError, call_command
 
-        Document.objects.create(
-            source_url="https://aghoghomena.com/work",
-            chunk="kept",
-            content_hash="page-chunk",
-            embedding=[0.01] * 768,
-        )
+        self._old_doc()
         with mock.patch(
-            "assistant.management.commands.ingest_site.requests.get",
-            side_effect=OSError("offline"),
+            f"{self.MODULE}.requests.get", side_effect=OSError("offline")
         ):
-            call_command("ingest_site", stdout=StringIO(), stderr=StringIO())
-        self.assertTrue(Document.objects.filter(content_hash="page-chunk").exists())
+            with self.assertRaises(CommandError):
+                call_command("ingest_site", stdout=StringIO(), stderr=StringIO())
+        self.assertTrue(Document.objects.filter(content_hash="old-chunk").exists())
 
-    def test_empty_or_partial_sitemap_keeps_existing_chunks(self):
-        from io import StringIO
-        from unittest import mock
+    def test_empty_or_nested_sitemap_keeps_existing_chunks(self):
+        from django.core.management import CommandError
 
-        from django.core.management import call_command
-
-        Document.objects.create(
-            source_url="https://aghoghomena.com/work",
-            chunk="kept",
-            content_hash="page-chunk",
-            embedding=[0.01] * 768,
-        )
+        self._old_doc()
         ns = 'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'
         bodies = [
             f"<urlset {ns}></urlset>",
-            f"<sitemapindex {ns}><sitemap><loc>https://aghoghomena.com/a.xml</loc>"
-            f"</sitemap></sitemapindex>",
+            f"<sitemapindex {ns}><sitemap><loc>https://aghoghomena.com/a.xml"
+            f"</loc></sitemap></sitemapindex>",
         ]
         for xml in bodies:
-            reply = mock.Mock(content=xml.encode(), raise_for_status=lambda: None)
-            with mock.patch(
-                "assistant.management.commands.ingest_site.requests.get",
-                return_value=reply,
-            ) as get:
-                call_command("ingest_site", stdout=StringIO(), stderr=StringIO())
-            self.assertEqual(get.call_count, 1, xml)
+            with self.assertRaises(CommandError):
+                self._run(self._routes(sitemap=_reply(xml)))
+            self.assertNotIn("https://aghoghomena.com/a.xml", self.fetched)
             self.assertTrue(
-                Document.objects.filter(content_hash="page-chunk").exists(), xml
+                Document.objects.filter(content_hash="old-chunk").exists(), xml
             )
 
     def test_off_site_sitemap_entries_are_not_fetched(self):
-        from io import StringIO
-        from unittest import mock
-
-        from django.core.management import call_command
-
-        xml = (
-            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-            "<url><loc>http://llm-gateway:8800/health</loc></url></urlset>"
+        xml = SITEMAP_XML.replace(
+            "</urlset>",
+            "<url><loc>http://llm-gateway:8800/health</loc></url></urlset>",
         )
-        reply = mock.Mock(content=xml.encode(), raise_for_status=lambda: None)
-        with mock.patch(
-            "assistant.management.commands.ingest_site.requests.get",
-            return_value=reply,
-        ) as get:
-            call_command("ingest_site", stdout=StringIO(), stderr=StringIO())
-        self.assertEqual(get.call_count, 1)
+        self._run(self._routes(sitemap=_reply(xml)))
+        self.assertNotIn("http://llm-gateway:8800/health", self.fetched)
+        self.assertIn("https://www.aghoghomena.com/work", self.fetched)
 
     @override_settings(ASSISTANT_LLM="", GOOGLE_API_KEY="")
     def test_no_model_fails_before_the_crawl(self):
         from io import StringIO
-        from unittest import mock
 
         from django.core.management import CommandError, call_command
 
         reset_llm_client()
-        with mock.patch(
-            "assistant.management.commands.ingest_site.requests.get"
-        ) as get:
+        with mock.patch(f"{self.MODULE}.requests.get") as get:
             with self.assertRaises(CommandError):
                 call_command("ingest_site", stdout=StringIO(), stderr=StringIO())
         get.assert_not_called()
