@@ -162,6 +162,34 @@ Everything is fetched before anything is written. If any source cannot be read, 
 
 Check the configured models with `python manage.py assistant_models`, and remove old conversations with `python manage.py purge_conversations`.
 
+### Assistant tracing
+
+Each chat message can be traced with OpenTelemetry, using the OpenInference conventions that Arize Phoenix reads. One trace holds the request (`assistant.message`, with the conversation id as `session.id` and `assistant.outcome` saying how it ended), the rate limit, each input guard check, the classifier call, the query embedding, retrieval with the documents it found, the model stream with token counts and time to first token, and the output guard with what it blocked and why. The gateway's `/embed`, `/stream` and `/models` spans join the same trace through the `traceparent` header the backend sends.
+
+Tracing is off unless an OTLP endpoint is set. Spans are sent over OTLP/HTTP (protobuf) in the background, one attempt per batch with a 3 second timeout, so a collector that is slow or down never changes a response.
+
+```env
+OTEL_EXPORTER_OTLP_ENDPOINT=http://phoenix:6006   # /v1/traces is added; or set OTEL_EXPORTER_OTLP_TRACES_ENDPOINT to the full URL
+OTEL_EXPORTER_OTLP_HEADERS=                       # e.g. Authorization=Bearer%20<phoenix-api-key>, URL-encoded
+ASSISTANT_TRACE_PROJECT=site-assistant            # Phoenix project; use the same value for the backend and llm-gateway
+ASSISTANT_TRACE_CONTENT=                          # full, redacted or off; empty means full with DEBUG on, redacted otherwise
+ASSISTANT_TRACE_MAX_CHARS=500                     # longest visitor text or answer kept in redacted mode
+ASSISTANT_TRACING=true                            # false turns tracing off even with an endpoint set
+OTEL_SERVICE_NAME=                                # defaults to site-assistant-backend / site-assistant-gateway
+```
+
+`ASSISTANT_TRACE_CONTENT` decides what text leaves the process. `full` exports everything as typed. `redacted` passes visitor messages and model answers through the same PII redaction the guardrails use, caps them, and replaces prompts with their length and a hash. `off` exports no free text, only models, counts, scores, timings and outcomes. Retrieved passages are public site text and are exported in full unless the mode is `off`. The gateway records text only when its own `ASSISTANT_TRACE_CONTENT` is `full`, since it has no redactor.
+
+To send traces to a self-hosted Phoenix later, run it next to the stack (the `arizephoenix/phoenix` image, with a volume for its data), keep its port off the public interface, and point both services at it. In `docker-compose.prod.yml` both services read these from `.env`: the backend through `env_file`, the gateway through the variables named under its `environment`:
+
+```env
+OTEL_EXPORTER_OTLP_ENDPOINT=http://phoenix:6006
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<phoenix-api-key>
+ASSISTANT_TRACE_PROJECT=site-assistant
+```
+
+Phoenix takes traces without a key only when its authentication is off. With authentication on, it answers 401 until the header carries an API key created in its settings, and the spans are dropped. Use the HTTP port (6006), not the gRPC one (4317): only the HTTP exporter is installed, which keeps grpcio out of both images.
+
 ## API Rate Limiting
 
 This project implements API rate limiting for specific endpoints, such as the contact form submission. The rate limit is configured using Django REST Framework's throttle settings.
