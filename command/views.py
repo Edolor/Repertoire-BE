@@ -60,7 +60,10 @@ class AuditedWritesMixin:
         with transaction.atomic():
             before = snapshot(serializer.instance)
             instance = serializer.save()
-            record(self.request, AuditEntry.UPDATE, instance, before)
+            # A save that changed nothing (marking a read message read
+            # again, say) leaves no entry.
+            if snapshot(instance) != before:
+                record(self.request, AuditEntry.UPDATE, instance, before)
 
     def perform_destroy(self, instance):
         with transaction.atomic():

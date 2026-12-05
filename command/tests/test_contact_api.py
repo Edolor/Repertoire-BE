@@ -78,6 +78,8 @@ class ContactAPITests(DevConsoleTestCase):
             read_times.append(older.read_at)
         self.assertIsNotNone(read_times[0])
         self.assertEqual(read_times[1], read_times[0])
+        # The second PATCH changed nothing, so only the first is logged.
+        self.assertEqual(AuditEntry.objects.count(), 1)
 
     def test_patch_without_read_400(self):
         older, _ = make_contacts()

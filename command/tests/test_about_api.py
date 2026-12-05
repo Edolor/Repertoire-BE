@@ -157,6 +157,26 @@ class ExperienceAPITests(DevConsoleTestCase):
                          [(existing.pk, "Built retrieval services")])
         self.assertFalse(AuditEntry.objects.exists())
 
+    def test_failed_delete_rolls_back_its_audit_entry(self):
+        # The audit entry is written before the row is deleted; if the
+        # delete then fails, the entry must not survive it.
+        existing = Experience.objects.create(**experience_payload())
+        broken = mock.patch.object(Experience, "delete", side_effect=RuntimeError("db down"))
+        with broken, self.assertLogs("django.request"):
+            with self.assertRaises(RuntimeError):
+                self.client.delete(f"{EXPERIENCES}{existing.pk}/")
+        self.assertTrue(Experience.objects.filter(pk=existing.pk).exists())
+        self.assertFalse(AuditEntry.objects.exists())
+
+    def test_unchanged_update_is_not_audited(self):
+        existing = Experience.objects.create(**experience_payload())
+        response = self.client.patch(
+            f"{EXPERIENCES}{existing.pk}/",
+            {"about": "Built retrieval services"}, format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertFalse(AuditEntry.objects.exists())
+
     def test_type_is_the_raw_code(self):
         response = self.refused(
             "post", EXPERIENCES, status.HTTP_400_BAD_REQUEST,
@@ -234,6 +254,21 @@ class HonourAPITests(DevConsoleTestCase):
         entry = AuditEntry.objects.get()
         self.assertEqual(entry.before["title"], "Cloud Practitioner")
         self.assertEqual(entry.after["banner"], STORED_NAME)
+
+    def test_honour_delete_audited_without_drive(self):
+        honour = Honour.objects.create(banner=STORED_NAME, **honour_payload())
+        response = self.client.delete(f"{HONOURS}{honour.pk}/")
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(Honour.objects.exists())
+        entry = AuditEntry.objects.get()
+        self.assertEqual(entry.action, "delete")
+        self.assertEqual(entry.model, "about.honour")
+        self.assertEqual(entry.before["banner"], STORED_NAME)
+        self.assertIsNone(entry.after)
+        # _drive_service has no attributes, so any Drive call would have
+        # raised above; the storage helpers were not used either.
+        gd_storage._save.assert_not_called()
+        gd_storage.exists.assert_not_called()
 
 
 class RequiresAuthTests(ConsoleTestCase):
