@@ -556,6 +556,13 @@ class PromptTests(TestCase):
         self.assertNotIn("say briefly what it means", SYSTEM_PROMPT)
         self.assertIn("Never define or expand a term", SYSTEM_PROMPT)
 
+    def test_classifier_counts_a_question_about_named_work_as_on_topic(self):
+        from .prompts import CLASSIFIER_PROMPT
+
+        # "What is <project>?" never names Mena, and was being refused.
+        self.assertIn("by its name", CLASSIFIER_PROMPT)
+        self.assertIn("{message}", CLASSIFIER_PROMPT)
+
     def test_system_prompt_still_formats(self):
         from .prompts import SYSTEM_PROMPT
 

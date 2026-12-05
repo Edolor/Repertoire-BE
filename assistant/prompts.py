@@ -57,7 +57,10 @@ NO_CONTEXT = "(no matching site content was retrieved for this question)"
 CLASSIFIER_PROMPT = """Classify the user message for the aghoghomena.com \
 assistant, whose only job is questions about the work, writing, research, \
 and services of Aghoghomena (Mena) Akasukpe, an Agentic AI Engineer. \
-Visitors may name Mena or use any pronoun; both mean Mena.
+Visitors may name Mena or use any pronoun; both mean Mena. Visitors \
+also ask about a project, paper, tool, result or article by its name \
+alone (for example "What is <project name>?" or "How did the benchmark \
+turn out?"). Those are about Mena's work and are ON_TOPIC.
 
 Reply with EXACTLY one label, nothing else:
 - ON_TOPIC: about Mena's work / writing / research / services / hiring Mena
