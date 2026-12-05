@@ -854,10 +854,20 @@ class IngestTests(TestCase):
     MODULE = "assistant.management.commands.ingest_site"
 
     def setUp(self):
+        import tempfile
+        from pathlib import Path
+
         reset_llm_client()
         sleep = mock.patch(f"{self.MODULE}.time.sleep")
         sleep.start()
         self.addCleanup(sleep.stop)
+        # An empty knowledge folder unless a test writes notes into it.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.knowledge = Path(tmp.name)
+        notes = mock.patch(f"{self.MODULE}.KNOWLEDGE_DIR", self.knowledge)
+        notes.start()
+        self.addCleanup(notes.stop)
         self.cards = {
             "version": 1,
             "cards": [
@@ -986,6 +996,48 @@ class IngestTests(TestCase):
             "the agentic desktop app",
             Document.objects.get(source_url=ingest.RESUME_URL).chunk,
         )
+
+    def _note(self, name, url, body="## Results\n\nThe ensemble won.\n"):
+        (self.knowledge / name).write_text(
+            f"---\ntitle: IFRS paper\nurl: {url}\n---\n\n{body}", encoding="utf-8"
+        )
+
+    def test_knowledge_notes_are_split_at_their_headings(self):
+        url = "https://room.aghoghomena.com/publications/ifrs"
+        body = (
+            "## In one paragraph\n\n" + "Mena wrote it. " * 20 + "\n\n"
+            "## Key results\n\n- " + "81.7% weighted F1. " * 15 + "\n"
+        )
+        self._note("ifrs.md", url, body)
+        self._run(self._routes())
+        chunks = list(
+            Document.objects.filter(source_url=url).values_list("chunk", flat=True)
+        )
+        self.assertTrue(any(c.startswith("IFRS paper > In one paragraph\n") for c in chunks))
+        self.assertTrue(any(c.startswith("IFRS paper > Key results\n") for c in chunks))
+        self.assertEqual(
+            set(Document.objects.filter(source_url=url).values_list("title", flat=True)),
+            {"IFRS paper"},
+        )
+
+    def test_knowledge_notes_must_point_at_the_site(self):
+        bad = [
+            "http://room.aghoghomena.com/publications/ifrs",
+            "https://evil.example/ifrs",
+            "https://room.aghoghomena.com.evil.example/ifrs",
+            "https://room.aghoghomena.com:8443/ifrs",
+            "https://x@www.aghoghomena.com/ifrs",
+            "",
+        ]
+        for i, url in enumerate(bad):
+            self._note(f"bad{i}.md", url)
+        self._note("good.md", "https://www.aghoghomena.com/research")
+        _, err = self._run(self._routes())
+        urls = set(Document.objects.values_list("source_url", flat=True))
+        self.assertIn("https://www.aghoghomena.com/research", urls)
+        for url in bad:
+            self.assertNotIn(url, urls)
+        self.assertEqual(err.count("skip knowledge note"), len(bad))
 
     def test_card_phone_is_removed(self):
         self.cards["cards"][0]["text"] = "Call 437-962-3279 for Cavista."

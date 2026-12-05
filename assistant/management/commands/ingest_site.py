@@ -11,6 +11,17 @@ source of truth, so work taken off the site leaves the index too):
   3. Reading room: the cards at https://room.aghoghomena.com/cards.json,
      {"version": 1, "cards": [{"url", "title", "text"}]}, one source per
      card. Cards that point off room.aghoghomena.com are skipped.
+  4. Knowledge notes: assistant/knowledge/*.md in this repo, longer
+     write-ups (research papers in plain words, say) that the site only
+     links to. Each opens with frontmatter giving its title and the page
+     it belongs to:
+         ---
+         title: IFRS Compliance Verification
+         url: https://room.aghoghomena.com/publications/ifrs
+         ---
+     and is split at its "## " headings. The url must be https on
+     aghoghomena.com, www.aghoghomena.com or room.aghoghomena.com, since
+     it is what the sources frame links to; a note without one is skipped.
 
 The database's own Experience / Honour / Project rows are not read: they
 still hold work that was taken off the site.
@@ -39,6 +50,7 @@ import re
 import time
 from html.parser import HTMLParser
 from io import BytesIO, StringIO
+from pathlib import Path
 from urllib.parse import urlparse
 from xml.etree import ElementTree
 
@@ -59,6 +71,8 @@ RESUME_TITLE = "Résumé"
 ROOM_HOST = "room.aghoghomena.com"
 CARDS_URL = f"https://{ROOM_HOST}/cards.json"
 CARDS_VERSION = 1
+KNOWLEDGE_DIR = Path(__file__).resolve().parents[2] / "knowledge"
+KNOWLEDGE_HOSTS = SITE_HOSTS | {ROOM_HOST}
 # Chunks stay under CHUNK_CHARS, prefix included, so one passage is about
 # one section. OVERLAP is how much of a long section's previous chunk the
 # next one repeats. A section shorter than MIN_SECTION joins the next.
@@ -371,6 +385,35 @@ def _hash(source_url: str, chunk: str) -> str:
     ).hexdigest()
 
 
+_FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.S)
+
+
+def parse_note(text: str) -> tuple[dict, list[tuple[list[str], str]]]:
+    """Frontmatter fields and the body as (path, text) sections, split at
+    "## " headings."""
+    meta: dict[str, str] = {}
+    m = _FRONTMATTER.match(text)
+    if m:
+        for line in m.group(1).splitlines():
+            key, sep, value = line.partition(":")
+            if sep:
+                meta[key.strip().lower()] = value.strip().strip("\"'")
+        text = text[m.end():]
+    sections: list[tuple[list[str], str]] = []
+    path: list[str] = []
+    buf: list[str] = []
+    for line in text.splitlines():
+        if line.startswith("## "):
+            if "".join(buf).strip():
+                sections.append((path, " ".join(buf)))
+            path, buf = [line[3:].strip()], []
+        elif not line.startswith("# "):
+            buf.append(line)
+    if "".join(buf).strip():
+        sections.append((path, " ".join(buf)))
+    return meta, [(p, re.sub(r"\s+", " ", t).strip()) for p, t in sections]
+
+
 def _embed_document(client, title: str, chunk: str) -> list[float]:
     return client.embed(
         chunk, task_type="RETRIEVAL_DOCUMENT", title=title or None
@@ -509,6 +552,27 @@ class Command(BaseCommand):
         if not found:
             self._fail("cards.json had no usable cards")
 
+    def _knowledge_records(self):
+        if not KNOWLEDGE_DIR.is_dir():
+            return
+        for path in sorted(KNOWLEDGE_DIR.glob("*.md")):
+            try:
+                meta, sections = parse_note(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError) as exc:
+                self._fail(f"knowledge note {path.name} could not be read: {exc}")
+                continue
+            url = meta.get("url", "")
+            parts = urlparse(url)
+            # Same rule as the sources frame: the whole netloc must be one
+            # of the site's hosts, no port and no user info.
+            if parts.scheme != "https" or parts.netloc.lower() not in KNOWLEDGE_HOSTS:
+                self.stderr.write(f"  skip knowledge note {path.name}: url {url!r}")
+                continue
+            title = meta.get("title", "")
+            sections = [(p, scrub(t)) for p, t in sections]
+            for c in chunk_sections(title, sections):
+                yield url, title, c
+
     # ---- main -------------------------------------------------------------
 
     def handle(self, *args, **opts):
@@ -534,6 +598,7 @@ class Command(BaseCommand):
         records = list(self._page_records(opts["limit"]))
         records += list(self._resume_records())
         records += list(self._card_records())
+        records += list(self._knowledge_records())
         if self.failures:
             raise CommandError(
                 f"{len(self.failures)} source(s) could not be read, so "
