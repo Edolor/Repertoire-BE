@@ -113,6 +113,41 @@ class NotifyAboutChangedTests(SimpleTestCase):
                 self.assertIn(str(code), line)
                 self.assertNotIn(SECRET, line)
 
+    def test_secret_with_trailing_newline_is_sent_stripped(self):
+        # A secret pasted with a newline would make requests refuse the
+        # header outright, and its error message quotes the whole value.
+        sent = []
+
+        def send(adapter, request, **kwargs):
+            sent.append(request.headers["x-revalidate-secret"])
+            response = requests.Response()
+            response.status_code = 200
+            response.request = request
+            response._content = b""
+            response._content_consumed = True
+            return response
+
+        with override_settings(SITE_REVALIDATE_SECRET="abc\n"), mock.patch(
+            "requests.adapters.HTTPAdapter.send", autospec=True, side_effect=send
+        ):
+            self.assertIs(notify_about_changed(), True)
+        self.assertEqual(sent, ["abc"])
+
+    def test_error_message_text_not_logged(self):
+        # requests puts the offending header value in an InvalidHeader
+        # message, so only the exception's type may reach the log.
+        secret = "s3cr3t\nvalue"
+        with override_settings(SITE_REVALIDATE_SECRET=secret), mock.patch(
+            "requests.adapters.HTTPAdapter.send", autospec=True
+        ) as send:
+            with self.assertLogs("command.revalidate", "WARNING") as logs:
+                self.assertIs(notify_about_changed(), False)
+        send.assert_not_called()
+        [line] = logs.output
+        self.assertIn("InvalidHeader", line)
+        self.assertNotIn("s3cr3t", line)
+        self.assertNotIn("value", line.split("InvalidHeader", 1)[1])
+
     def test_unexpected_error_still_false(self):
         boom = mock.patch(
             "command.revalidate.requests.post", side_effect=ValueError("bad url")
@@ -161,3 +196,17 @@ class RevalidateAfterWriteTests(DevConsoleTestCase):
             )
         self.assertIs(response.json()["revalidated"], True)
         self.assertEqual(calls, [(baseline, "Shipped search")])
+
+    def test_bad_secret_keeps_the_write_and_stays_out_of_the_log(self):
+        existing = Experience.objects.create(**experience_payload())
+        with override_settings(SITE_REVALIDATE_SECRET="s3cr3t\nvalue"), mock.patch(
+            "requests.adapters.HTTPAdapter.send", autospec=True
+        ):
+            with self.assertLogs("command.revalidate", "WARNING") as logs:
+                response = self.client.patch(
+                    f"{EXPERIENCES}{existing.pk}/", {"about": "Shipped search"},
+                    format="json",
+                )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertIs(response.json()["revalidated"], False)
+        self.assertNotIn("s3cr3t", "\n".join(logs.output))

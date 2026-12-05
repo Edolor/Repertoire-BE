@@ -17,17 +17,19 @@ TIMEOUT_SECONDS = 3
 
 def notify_about_changed() -> bool:
     """Return True if the site accepted the refresh, False otherwise."""
-    missing = [
-        name
+    # A value pasted with a trailing newline would make requests refuse the
+    # header, so surrounding whitespace is dropped before anything else.
+    values = {
+        name: getattr(settings, name).strip()
         for name in ("SITE_REVALIDATE_URL", "SITE_REVALIDATE_SECRET")
-        if not getattr(settings, name)
-    ]
+    }
+    missing = [name for name, value in values.items() if not value]
     if missing:
         # Names only, never values.
         logger.warning("About not refreshed: %s unset", " and ".join(missing))
         return False
-    url = settings.SITE_REVALIDATE_URL
-    secret = settings.SITE_REVALIDATE_SECRET
+    url = values["SITE_REVALIDATE_URL"]
+    secret = values["SITE_REVALIDATE_SECRET"]
 
     try:
         response = requests.post(
@@ -41,8 +43,9 @@ def notify_about_changed() -> bool:
         )
     except Exception as exc:
         # Broad on purpose: a bad URL raises ValueError-style errors, not
-        # just requests ones, and none of them may fail the edit.
-        logger.warning("About not refreshed: %s: %s", type(exc).__name__, exc)
+        # just requests ones, and none of them may fail the edit. The type
+        # only: some messages quote a header value, which here is the secret.
+        logger.warning("About not refreshed: %s", type(exc).__name__)
         return False
 
     if 300 <= response.status_code < 400:
