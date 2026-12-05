@@ -1,0 +1,275 @@
+import io
+from datetime import date, timedelta
+from unittest import mock
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from PIL import Image
+from rest_framework import status
+
+from about.models import Experience, Honour, gd_storage
+from command.models import AuditEntry
+from contact.models import Contact
+
+from .helpers import OWNER_EMAIL, ConsoleTestCase, DevConsoleTestCase
+
+EXPERIENCES = "/command/experiences/"
+HONOURS = "/command/honours/"
+STORED_NAME = "about/banner.png"
+
+
+def experience_payload(**overrides):
+    return {
+        "type": "w",
+        "start_date": "2024-01-08",
+        "end_date": "2024-06-28",
+        "institution": "Farpoint",
+        "location": "Toronto, ON",
+        "about": "Built retrieval services",
+        **overrides,
+    }
+
+
+def honour_payload(**overrides):
+    return {
+        "type": "c",
+        "title": "Cloud Practitioner",
+        "about": "Cloud fundamentals",
+        "issue_date": "2025-03-14",
+        "sub_about": "",
+        "certification_no": "ABC-123",
+        **overrides,
+    }
+
+
+def banner_upload():
+    buffer = io.BytesIO()
+    Image.new("RGB", (2, 2), "white").save(buffer, format="PNG")
+    return SimpleUploadedFile("banner.png", buffer.getvalue(), content_type="image/png")
+
+
+def offline_drive():
+    """Stand in for Google Drive on the banner field's storage.
+
+    Saving returns a fixed name and the URL is made up. The Drive client
+    itself is swapped for an object with no attributes, so any call that
+    would reach the network fails the test instead.
+    """
+    patches = [
+        mock.patch.object(gd_storage, "_drive_service", mock.NonCallableMock(spec=[])),
+        mock.patch.object(gd_storage, "exists", return_value=False),
+        mock.patch.object(gd_storage, "_save", return_value=STORED_NAME),
+        mock.patch.object(gd_storage, "url", return_value="https://drive.test/banner.png"),
+    ]
+    return patches
+
+
+class ExperienceAPITests(DevConsoleTestCase):
+    def test_experience_crud_round_trip(self):
+        response = self.client.post(EXPERIENCES, experience_payload(), format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
+        self.assertEqual(AuditEntry.objects.count(), 1)
+        created = response.json()
+        self.assertEqual(created["type"], "w")
+        pk = created["id"]
+        detail = f"{EXPERIENCES}{pk}/"
+
+        response = self.client.get(EXPERIENCES)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        [row] = response.json()
+        self.assertEqual(
+            set(row),
+            {"id", "type", "start_date", "end_date", "institution", "location",
+             "about", "created_at"},
+        )
+
+        response = self.client.patch(detail, {"about": "Shipped search"}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual(response.json()["about"], "Shipped search")
+        self.assertEqual(AuditEntry.objects.count(), 2)
+        update = AuditEntry.objects.get(action="update")
+        self.assertEqual(update.before["about"], "Built retrieval services")
+        self.assertEqual(update.after["about"], "Shipped search")
+        self.assertEqual(update.actor_email, OWNER_EMAIL)
+        self.assertEqual(update.model, "about.experience")
+        self.assertEqual(update.object_id, str(pk))
+
+        response = self.client.delete(detail)
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(AuditEntry.objects.count(), 3)
+        self.assertFalse(Experience.objects.exists())
+        deletion = AuditEntry.objects.get(action="delete")
+        self.assertEqual(deletion.object_id, str(pk))
+        self.assertEqual(deletion.before["about"], "Shipped search")
+        self.assertIsNone(deletion.after)
+
+        creation = AuditEntry.objects.get(action="create")
+        self.assertIsNone(creation.before)
+        self.assertEqual(creation.after["start_date"], "2024-01-08")
+
+    def test_experience_future_start_date_400(self):
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        response = self.refused(
+            "post", EXPERIENCES, status.HTTP_400_BAD_REQUEST,
+            data=experience_payload(start_date=tomorrow, end_date=None), format="json",
+        )
+        self.assertIn("start_date", response.json())
+        self.assertFalse(Experience.objects.exists())
+        self.assertFalse(AuditEntry.objects.exists())
+
+    def test_experience_ongoing_end_date_null_ok(self):
+        response = self.client.post(
+            EXPERIENCES, experience_payload(end_date=None), format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
+        self.assertIsNone(response.json()["end_date"])
+        self.assertIsNone(Experience.objects.get().end_date)
+
+    def test_text_over_150_chars_400(self):
+        response = self.refused(
+            "post", EXPERIENCES, status.HTTP_400_BAD_REQUEST,
+            data=experience_payload(about="x" * 151), format="json",
+        )
+        self.assertIn("about", response.json())
+        self.assertFalse(Experience.objects.exists())
+        self.assertFalse(AuditEntry.objects.exists())
+
+        response = self.client.post(
+            EXPERIENCES, experience_payload(about="x" * 150), format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
+
+    def test_write_rolls_back_when_audit_fails(self):
+        # The audit entry shares the write's transaction: if logging fails,
+        # the write is undone too.
+        existing = Experience.objects.create(**experience_payload())
+        detail = f"{EXPERIENCES}{existing.pk}/"
+        writes = [
+            ("post", EXPERIENCES, {"data": experience_payload(), "format": "json"}),
+            ("patch", detail, {"data": {"about": "Changed"}, "format": "json"}),
+            ("delete", detail, {}),
+        ]
+        broken = mock.patch("command.views.record", side_effect=RuntimeError("audit down"))
+        for method, url, kwargs in writes:
+            with self.subTest(method=method), broken, self.assertLogs("django.request"):
+                with self.assertRaises(RuntimeError):
+                    getattr(self.client, method)(url, **kwargs)
+        self.assertEqual(list(Experience.objects.values_list("pk", "about")),
+                         [(existing.pk, "Built retrieval services")])
+        self.assertFalse(AuditEntry.objects.exists())
+
+    def test_type_is_the_raw_code(self):
+        response = self.refused(
+            "post", EXPERIENCES, status.HTTP_400_BAD_REQUEST,
+            data=experience_payload(type="work"), format="json",
+        )
+        self.assertIn("type", response.json())
+
+
+class HonourAPITests(DevConsoleTestCase):
+    def setUp(self):
+        super().setUp()
+        for patcher in offline_drive():
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_honour_create_requires_banner_400(self):
+        response = self.refused(
+            "post", HONOURS, status.HTTP_400_BAD_REQUEST,
+            data=honour_payload(), format="multipart",
+        )
+        self.assertIn("banner", response.json())
+        self.assertFalse(Honour.objects.exists())
+        self.assertFalse(AuditEntry.objects.exists())
+
+    def test_honour_create_with_banner_201(self):
+        response = self.client.post(
+            HONOURS, honour_payload(banner=banner_upload()), format="multipart"
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
+        body = response.json()
+        self.assertEqual(body["type"], "c")
+        self.assertEqual(
+            set(body),
+            {"id", "type", "banner", "title", "about", "issue_date", "sub_about",
+             "certification_no", "created_at"},
+        )
+        honour = Honour.objects.get()
+        self.assertEqual(honour.banner.name, STORED_NAME)
+        gd_storage._save.assert_called_once()
+        entry = AuditEntry.objects.get()
+        self.assertEqual(entry.action, "create")
+        self.assertEqual(entry.model, "about.honour")
+        self.assertEqual(entry.after["banner"], STORED_NAME)
+        self.assertEqual(entry.after["issue_date"], "2025-03-14")
+
+    def test_honour_future_issue_date_400(self):
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        response = self.refused(
+            "post", HONOURS, status.HTTP_400_BAD_REQUEST,
+            data=honour_payload(issue_date=tomorrow, banner=banner_upload()),
+            format="multipart",
+        )
+        self.assertIn("issue_date", response.json())
+        self.assertFalse(Honour.objects.exists())
+        self.assertFalse(AuditEntry.objects.exists())
+
+    def test_honour_title_over_150_chars_400(self):
+        response = self.refused(
+            "post", HONOURS, status.HTTP_400_BAD_REQUEST,
+            data=honour_payload(title="x" * 151, banner=banner_upload()),
+            format="multipart",
+        )
+        self.assertIn("title", response.json())
+        self.assertFalse(Honour.objects.exists())
+
+    def test_honour_update_without_new_banner_keeps_it(self):
+        honour = Honour.objects.create(banner=STORED_NAME, **honour_payload())
+        response = self.client.patch(
+            f"{HONOURS}{honour.pk}/", {"title": "Solutions Architect"}, format="multipart"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        honour.refresh_from_db()
+        self.assertEqual(honour.title, "Solutions Architect")
+        self.assertEqual(honour.banner.name, STORED_NAME)
+        entry = AuditEntry.objects.get()
+        self.assertEqual(entry.before["title"], "Cloud Practitioner")
+        self.assertEqual(entry.after["banner"], STORED_NAME)
+
+
+class RequiresAuthTests(ConsoleTestCase):
+    """Production settings and no token: every console route says 401."""
+
+    def test_requires_auth(self):
+        experience = Experience.objects.create(**experience_payload())
+        honour = Honour.objects.create(banner=STORED_NAME, **honour_payload())
+        [contact] = Contact.objects.bulk_create(
+            [Contact(name="Ada", email="ada@example.com", message="Hello")]
+        )
+        routes = [
+            ("get", EXPERIENCES),
+            ("post", EXPERIENCES),
+            ("get", f"{EXPERIENCES}{experience.pk}/"),
+            ("put", f"{EXPERIENCES}{experience.pk}/"),
+            ("patch", f"{EXPERIENCES}{experience.pk}/"),
+            ("delete", f"{EXPERIENCES}{experience.pk}/"),
+            ("get", HONOURS),
+            ("post", HONOURS),
+            ("get", f"{HONOURS}{honour.pk}/"),
+            ("put", f"{HONOURS}{honour.pk}/"),
+            ("patch", f"{HONOURS}{honour.pk}/"),
+            ("delete", f"{HONOURS}{honour.pk}/"),
+            ("get", "/command/contacts/"),
+            ("get", f"/command/contacts/{contact.pk}/"),
+            ("patch", f"/command/contacts/{contact.pk}/"),
+            ("delete", f"/command/contacts/{contact.pk}/"),
+        ]
+        for method, url in routes:
+            with self.subTest(method=method, url=url):
+                with self.assertLogs(level="WARNING"):
+                    response = getattr(self.client, method)(url, HTTP_X_CONSOLE="1")
+                self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+                self.assertEqual(list(response.json()), ["detail"])
+        self.assertEqual(Experience.objects.count(), 1)
+        self.assertEqual(Honour.objects.count(), 1)
+        self.assertEqual(Contact.objects.count(), 1)
+        self.assertFalse(AuditEntry.objects.exists())

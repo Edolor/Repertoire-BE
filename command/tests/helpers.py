@@ -134,3 +134,26 @@ class ConsoleTestCase(APITestCase):
         self.client.credentials(
             HTTP_CF_ACCESS_JWT_ASSERTION=make_token(email, **token_args)
         )
+
+
+@dev_settings
+class DevConsoleTestCase(APITestCase):
+    """Signed in through the local dev path, sending the console header.
+
+    Call without_console_header() to drop the header for a test.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.owner = make_owner()
+        self.client.credentials(HTTP_X_CONSOLE="1")
+
+    def without_console_header(self):
+        self.client.credentials()
+
+    def refused(self, method, url, code, **kwargs):
+        # Django logs every 4xx; catching it keeps the test output clean.
+        with self.assertLogs("django.request", "WARNING"):
+            response = getattr(self.client, method)(url, **kwargs)
+        self.assertEqual(response.status_code, code, response.content)
+        return response
