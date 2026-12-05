@@ -206,9 +206,16 @@ class RowLockTests(APITransactionTestCase):
         deadline = time.monotonic() + 10
         with connection.cursor() as cursor:
             while time.monotonic() < deadline:
-                # pg_locks is read live; pg_stat_activity would be frozen
-                # for the rest of this transaction after the first look.
-                cursor.execute("SELECT count(*) FROM pg_locks WHERE NOT granted")
+                # Only waits in this test database count: the Postgres server
+                # may be shared. A row-lock wait sits on the holder's
+                # transaction id, which has no database, so join on the
+                # backend instead, and clear the activity snapshot each time
+                # because Postgres otherwise freezes it for the transaction.
+                cursor.execute("SELECT pg_stat_clear_snapshot()")
+                cursor.execute(
+                    "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid"
+                    " WHERE NOT l.granted AND a.datname = current_database()"
+                )
                 if cursor.fetchone()[0]:
                     return
                 time.sleep(0.02)
