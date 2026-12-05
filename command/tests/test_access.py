@@ -1,10 +1,13 @@
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from rest_framework import status
+
+from command import access
 
 from .helpers import (
     OTHER_KEY,
     OWNER_EMAIL,
     ConsoleTestCase,
+    access_settings,
     dev_settings,
     make_token,
 )
@@ -100,3 +103,16 @@ class WhoAmITests(ConsoleTestCase):
     def test_sign_in_helper_sends_a_valid_token(self):
         self.sign_in()
         self.assertEqual(self.client.get(self.url).status_code, status.HTTP_200_OK)
+
+
+@access_settings
+class JWKClientTests(SimpleTestCase):
+    def setUp(self):
+        access._client = None
+        self.addCleanup(setattr, access, "_client", None)
+
+    def test_client_fetches_keys_with_a_short_timeout(self):
+        # A hung certs endpoint must not tie up a worker thread for long.
+        client = access._jwk_client()
+        self.assertEqual(client.uri, "https://t.cloudflareaccess.com/cdn-cgi/access/certs")
+        self.assertEqual(client.timeout, 5)

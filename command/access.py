@@ -25,11 +25,12 @@ _client = None
 
 def _jwk_client():
     # One client per process, so the key set is fetched once and cached
-    # rather than on every request.
+    # rather than on every request. The short timeout keeps a hung certs
+    # endpoint from holding a worker thread for long.
     global _client
     url = f"https://{settings.CF_ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs"
     if _client is None or _client.uri != url:
-        _client = jwt.PyJWKClient(url, cache_keys=True)
+        _client = jwt.PyJWKClient(url, cache_keys=True, timeout=5)
     return _client
 
 
