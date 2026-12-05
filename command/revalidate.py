@@ -17,20 +17,17 @@ TIMEOUT_SECONDS = 3
 
 def notify_about_changed() -> bool:
     """Return True if the site accepted the refresh, False otherwise."""
-    url = settings.SITE_REVALIDATE_URL
-    secret = settings.SITE_REVALIDATE_SECRET
     missing = [
         name
-        for name, value in (
-            ("SITE_REVALIDATE_URL", url),
-            ("SITE_REVALIDATE_SECRET", secret),
-        )
-        if not value
+        for name in ("SITE_REVALIDATE_URL", "SITE_REVALIDATE_SECRET")
+        if not getattr(settings, name)
     ]
     if missing:
         # Names only, never values.
         logger.warning("About not refreshed: %s unset", " and ".join(missing))
         return False
+    url = settings.SITE_REVALIDATE_URL
+    secret = settings.SITE_REVALIDATE_SECRET
 
     try:
         response = requests.post(
