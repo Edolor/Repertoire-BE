@@ -1,5 +1,7 @@
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from rest_framework import mixins, status, viewsets
+from rest_framework.exceptions import NotFound
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import SAFE_METHODS, BasePermission, IsAdminUser
 from rest_framework.response import Response
@@ -52,6 +54,16 @@ class WhoAmIView(ConsoleAPIView, APIView):
 class AuditedWritesMixin:
     """Each write and its audit entry commit together or not at all."""
 
+    def _lock(self, instance):
+        # The view loaded its row before this transaction opened, so another
+        # request may have changed or deleted it since. Read it again under
+        # a row lock: a concurrent write on the same row waits here, and the
+        # audit entry describes the row as it really was.
+        try:
+            return self.get_queryset().select_for_update().get(pk=instance.pk)
+        except ObjectDoesNotExist:
+            raise NotFound()
+
     def perform_create(self, serializer):
         with transaction.atomic():
             instance = serializer.save()
@@ -59,6 +71,9 @@ class AuditedWritesMixin:
 
     def perform_update(self, serializer):
         with transaction.atomic():
+            # Saved through the serializer onto the locked row, so fields the
+            # request did not send keep their current values too.
+            serializer.instance = self._lock(serializer.instance)
             before = snapshot(serializer.instance)
             instance = serializer.save()
             # A save that changed nothing (marking a read message read
