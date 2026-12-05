@@ -548,6 +548,13 @@ class PromptTests(TestCase):
             self.assertIn("Mena", prompt, name)
             self.assertNotIn("\u2014", prompt, name)
 
+    def test_prompt_does_not_cap_answers_at_a_sentence_count(self):
+        from .prompts import SYSTEM_PROMPT
+
+        # A fixed cap made the model drop facts from questions with several parts.
+        self.assertNotIn("Answer in 2 to 5 sentences", SYSTEM_PROMPT)
+        self.assertIn("Answer every part of the question", SYSTEM_PROMPT)
+
     def test_prompt_does_not_invite_definitions(self):
         from .prompts import SYSTEM_PROMPT
 
