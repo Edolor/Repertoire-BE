@@ -1,0 +1,58 @@
+"""Checks the token Cloudflare Access signs for every console request.
+
+Access sits in front of the console and adds a Cf-Access-Jwt-Assertion
+header once the owner has signed in. The token is signed with the team's
+rotating RS256 keys, published at /cdn-cgi/access/certs.
+"""
+from dataclasses import dataclass
+
+import jwt
+from django.conf import settings
+
+
+class AccessDenied(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class AccessIdentity:
+    email: str
+    subject: str
+
+
+_client = None
+
+
+def _jwk_client():
+    # One client per process, so the key set is fetched once and cached
+    # rather than on every request.
+    global _client
+    url = f"https://{settings.CF_ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs"
+    if _client is None or _client.uri != url:
+        _client = jwt.PyJWKClient(url, cache_keys=True)
+    return _client
+
+
+def verify_access_jwt(token: str) -> AccessIdentity:
+    team = settings.CF_ACCESS_TEAM_DOMAIN
+    audience = settings.CF_ACCESS_AUD
+    if not (team and audience):
+        raise AccessDenied("Cloudflare Access is not configured")
+
+    try:
+        key = _jwk_client().get_signing_key_from_jwt(token).key
+        claims = jwt.decode(
+            token,
+            key,
+            algorithms=["RS256"],
+            audience=audience,
+            issuer=f"https://{team}",
+            options={"require": ["exp", "email", "sub"]},
+        )
+    except jwt.PyJWTError as exc:
+        raise AccessDenied(str(exc)) from exc
+
+    email = claims["email"]
+    if not isinstance(email, str) or not email:
+        raise AccessDenied("token has no usable email")
+    return AccessIdentity(email=email, subject=claims["sub"])

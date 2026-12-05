@@ -1,0 +1,102 @@
+from django.test import override_settings
+from rest_framework import status
+
+from .helpers import (
+    OTHER_KEY,
+    OWNER_EMAIL,
+    ConsoleTestCase,
+    dev_settings,
+    make_token,
+)
+
+
+class WhoAmITests(ConsoleTestCase):
+    url = "/command/whoami/"
+
+    def get(self, token=None):
+        headers = {} if token is None else {"HTTP_CF_ACCESS_JWT_ASSERTION": token}
+        return self.client.get(self.url, **headers)
+
+    def get_refused(self, token=None, code=status.HTTP_401_UNAUTHORIZED):
+        # Django logs every 4xx and 5xx; catching it keeps the run quiet.
+        with self.assertLogs("django.request", "WARNING"):
+            response = self.get(token)
+        self.assertEqual(response.status_code, code)
+        return response
+
+    def assertRefused(self, token=None, code=status.HTTP_401_UNAUTHORIZED):
+        response = self.get_refused(token, code)
+        # Only an error message comes back, never account data.
+        self.assertEqual(list(response.json()), ["detail"])
+        self.assertNotIn(OWNER_EMAIL, response.content.decode().lower())
+        if code == status.HTTP_401_UNAUTHORIZED:
+            self.assertEqual(response["WWW-Authenticate"], "CloudflareAccess")
+
+    def test_valid_token_returns_email(self):
+        response = self.get(make_token())
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"email": OWNER_EMAIL})
+
+    def test_missing_header_401(self):
+        self.assertRefused()
+
+    def test_bad_signature_401(self):
+        self.assertRefused(make_token(key=OTHER_KEY))
+
+    def test_unsigned_token_401(self):
+        self.assertRefused(make_token(algorithm="none"))
+
+    def test_expired_401(self):
+        self.assertRefused(make_token(exp_delta=-60))
+
+    def test_wrong_audience_401(self):
+        self.assertRefused(make_token(aud="someone-elses-app"))
+
+    def test_wrong_issuer_401(self):
+        self.assertRefused(make_token(iss="https://evil.cloudflareaccess.com"))
+
+    def test_token_without_email_401(self):
+        self.assertRefused(make_token(email=None))
+
+    def test_unknown_email_401(self):
+        self.assertRefused(make_token("stranger@example.com"))
+
+    def test_non_staff_403(self):
+        self.owner.is_staff = False
+        self.owner.save()
+        self.assertRefused(make_token(), status.HTTP_403_FORBIDDEN)
+
+    def test_inactive_401(self):
+        self.owner.is_active = False
+        self.owner.save()
+        self.assertRefused(make_token())
+
+    def test_email_case_insensitive_200(self):
+        response = self.get(make_token("Me@AghoghOmena.com"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"email": OWNER_EMAIL})
+
+    def test_not_configured_503(self):
+        for missing in ("CF_ACCESS_AUD", "CF_ACCESS_TEAM_DOMAIN"):
+            with self.subTest(missing=missing), override_settings(**{missing: ""}):
+                response = self.get_refused(make_token(), status.HTTP_503_SERVICE_UNAVAILABLE)
+                self.assertIn("console not configured", response.content.decode())
+
+    @dev_settings
+    def test_dev_email_used_when_debug(self):
+        response = self.get()
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"email": OWNER_EMAIL})
+
+    @override_settings(DEBUG=False, COMMAND_DEV_EMAIL=OWNER_EMAIL)
+    def test_dev_email_ignored_without_debug(self):
+        self.assertRefused()
+
+    @override_settings(DEBUG=False, COMMAND_DEV_EMAIL=OWNER_EMAIL,
+                       CF_ACCESS_TEAM_DOMAIN="", CF_ACCESS_AUD="")
+    def test_dev_email_without_debug_does_not_open_unconfigured_console(self):
+        self.get_refused(code=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+    def test_sign_in_helper_sends_a_valid_token(self):
+        self.sign_in()
+        self.assertEqual(self.client.get(self.url).status_code, status.HTTP_200_OK)

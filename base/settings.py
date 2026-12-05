@@ -48,6 +48,7 @@ INSTALLED_APPS = [
     'project.apps.ProjectConfig',
     'about.apps.AboutConfig',
     'assistant.apps.AssistantConfig',
+    'command.apps.CommandConfig',
     'gdstorage',
 ]
 
@@ -277,3 +278,15 @@ ASSISTANT_TRACE_CONTENT = os.getenv("ASSISTANT_TRACE_CONTENT", "")
 ASSISTANT_TRACE_MAX_CHARS = int(os.getenv("ASSISTANT_TRACE_MAX_CHARS", "500"))
 # Phoenix project the spans land in. The gateway reads the same variable.
 ASSISTANT_TRACE_PROJECT = os.getenv("ASSISTANT_TRACE_PROJECT", "site-assistant")
+
+# Owner console (command/). Cloudflare Access signs every request; these
+# say which team and application the token must come from. With either
+# left empty the console answers 503 instead of opening up.
+CF_ACCESS_TEAM_DOMAIN = os.getenv("CF_ACCESS_TEAM_DOMAIN", "")
+CF_ACCESS_AUD = os.getenv("CF_ACCESS_AUD", "")
+# Local development without Cloudflare: act as this account. Ignored unless
+# DEBUG is on.
+COMMAND_DEV_EMAIL = os.getenv("COMMAND_DEV_EMAIL", "")
+# Where the console asks the public site to rebuild a page after an edit.
+SITE_REVALIDATE_URL = os.getenv("SITE_REVALIDATE_URL", "")
+SITE_REVALIDATE_SECRET = os.getenv("SITE_REVALIDATE_SECRET", "")
