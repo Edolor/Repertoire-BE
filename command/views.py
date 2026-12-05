@@ -83,6 +83,9 @@ class AuditedWritesMixin:
 
     def perform_destroy(self, instance):
         with transaction.atomic():
+            # Of two DELETEs racing on one row, the second finds it gone
+            # here and answers 404 instead of logging a second delete.
+            instance = self._lock(instance)
             # Recorded first: after delete() the instance has no primary key.
             record(self.request, AuditEntry.DELETE, instance, snapshot(instance))
             instance.delete()

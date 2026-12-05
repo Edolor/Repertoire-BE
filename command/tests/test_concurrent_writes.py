@@ -117,6 +117,58 @@ class StaleUpdateTests(AboutWriteTestCase):
                          ("Shipped search", "Oshawa, ON"))
 
 
+class VanishedRowTests(AboutWriteTestCase):
+    """The row was deleted by another request after this one loaded it."""
+
+    def setUp(self):
+        super().setUp()
+        for patcher in offline_drive():
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def rows(self):
+        older, _ = make_contacts()
+        return [
+            (views.ContactViewSet, CONTACTS, older),
+            (views.ExperienceViewSet, EXPERIENCES,
+             Experience.objects.create(**experience_payload())),
+            (views.HonourViewSet, HONOURS,
+             Honour.objects.create(banner=STORED_NAME, **honour_payload())),
+        ]
+
+    def test_delete_of_a_vanished_row_404_and_not_audited(self):
+        for viewset, base, instance in self.rows():
+            with self.subTest(model=instance._meta.label_lower):
+                copy = type(instance).objects.get(pk=instance.pk)
+                type(instance).objects.filter(pk=instance.pk).delete()
+                with mock.patch.object(viewset, "get_object", return_value=copy):
+                    response = self.refused(
+                        "delete", f"{base}{instance.pk}/", status.HTTP_404_NOT_FOUND
+                    )
+                self.assertEqual(list(response.json()), ["detail"])
+        self.assertFalse(AuditEntry.objects.exists())
+        self.notify.assert_not_called()
+
+    def test_update_of_a_vanished_row_404_and_not_audited(self):
+        data = {
+            views.ContactViewSet: {"read": True},
+            views.ExperienceViewSet: {"about": "Shipped search"},
+            views.HonourViewSet: {"title": "Solutions Architect"},
+        }
+        for viewset, base, instance in self.rows():
+            with self.subTest(model=instance._meta.label_lower):
+                copy = type(instance).objects.get(pk=instance.pk)
+                type(instance).objects.filter(pk=instance.pk).delete()
+                with mock.patch.object(viewset, "get_object", return_value=copy):
+                    self.refused(
+                        "patch", f"{base}{instance.pk}/", status.HTTP_404_NOT_FOUND,
+                        data=data[viewset], format="json",
+                    )
+                self.assertFalse(type(instance).objects.filter(pk=instance.pk).exists())
+        self.assertFalse(AuditEntry.objects.exists())
+        self.notify.assert_not_called()
+
+
 @dev_settings
 class RowLockTests(APITransactionTestCase):
     """Two real connections on the same row.
@@ -183,3 +235,16 @@ class RowLockTests(APITransactionTestCase):
         self.assertIsNotNone(last, "the change to unread was not logged")
         self.assertIsNotNone(last.before["read_at"])
         self.assertIsNone(last.after["read_at"])
+
+    def test_second_of_two_deletes_404_and_not_audited(self):
+        url = self.make_contact()
+
+        def delete_first(row):
+            # Stands in for the first DELETE, holding the lock until it commits.
+            row.delete()
+
+        with self.assertLogs("django.request", "WARNING"):
+            response = self.send_while_locked("delete", url, delete_first)
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertFalse(Contact.objects.exists())
+        self.assertFalse(AuditEntry.objects.exists())
