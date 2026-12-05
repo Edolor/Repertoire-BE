@@ -759,6 +759,21 @@ class HybridRetrievalTests(TestCase):
         # Equal scores keep first-seen order.
         self.assertEqual([d for d, _ in rrf([[7], [8]])], [7, 8])
 
+    def test_name_is_left_out_of_the_question_embedding(self):
+        from .retrieval import without_name
+
+        self.assertEqual(
+            without_name("How does Mena evaluate LLM systems?"),
+            "How does evaluate LLM systems?",
+        )
+        self.assertEqual(
+            without_name("What is Aghoghomena Akasukpe's research about?"),
+            "What is research about?",
+        )
+        # Too little would be left: keep the question as asked.
+        self.assertEqual(without_name("Who is Mena?"), "Who is Mena?")
+        self.assertEqual(without_name("Menagerie of agents"), "Menagerie of agents")
+
     def test_cap_per_source(self):
         from .retrieval import Retrieved, cap_per_source
 

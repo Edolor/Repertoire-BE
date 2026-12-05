@@ -35,9 +35,20 @@ class Retrieved:
 
 CANDIDATES = 20
 RRF_K = 60
-# Mena's name is in nearly every question and on nearly every page, so it
-# says nothing about which passage answers. Full-text search leaves it out.
+# Mena's name is in nearly every question and says nothing about which
+# passage answers it. Full-text search leaves it out, and so does the
+# question's embedding: most pages speak in the first person, so a name
+# in the question pulls it toward the few third-person sources (cards,
+# notes, the résumé) whatever was asked.
 NAME_TERMS = {"mena", "aghoghomena", "akasukpe", "mena's"}
+_NAME = re.compile(r"\b(?:aghoghomena|mena|akasukpe)(?:'s)?\b\s*", re.I)
+
+
+def without_name(question: str) -> str:
+    """The question with Mena's name taken out, unless that leaves next
+    to nothing ("Who is Mena?")."""
+    stripped = re.sub(r"\s+", " ", _NAME.sub("", question)).strip()
+    return stripped if len(re.findall(r"\w+", stripped)) >= 3 else question
 
 
 TITLE_SUFFIX = re.compile(r"\s*\|\s*Aghoghomena Akasukpe\s*$")
@@ -91,7 +102,9 @@ def retrieve(query: str, k: int | None = None) -> list[Retrieved]:
     k = k or settings.ASSISTANT_RETRIEVAL_K
     vector = (
         get_llm_client()
-        .embed(query, model="default-embed", task_type="RETRIEVAL_QUERY")
+        .embed(
+            without_name(query), model="default-embed", task_type="RETRIEVAL_QUERY"
+        )
         .vector
     )
     if not vector:
