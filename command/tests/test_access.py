@@ -21,8 +21,9 @@ class WhoAmITests(ConsoleTestCase):
         return self.client.get(self.url, **headers)
 
     def get_refused(self, token=None, code=status.HTTP_401_UNAUTHORIZED):
-        # Django logs every 4xx and 5xx; catching it keeps the run quiet.
-        with self.assertLogs("django.request", "WARNING"):
+        # Django logs every 4xx and 5xx, and a rejected token logs its
+        # reason too. Catching them at the root keeps the run quiet.
+        with self.assertLogs(level="WARNING"):
             response = self.get(token)
         self.assertEqual(response.status_code, code)
         return response
@@ -75,7 +76,7 @@ class WhoAmITests(ConsoleTestCase):
 
     def test_refusal_logs_reason_but_not_token(self):
         token = make_token(key=OTHER_KEY)
-        with self.assertLogs("command.authentication", "INFO") as logs:
+        with self.assertLogs("command.authentication", "WARNING") as logs:
             self.assertRefused(token)
         output = "\n".join(logs.output)
         self.assertIn("console sign-in refused: Signature verification failed", output)

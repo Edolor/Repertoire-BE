@@ -45,7 +45,7 @@ class CloudflareAccessAuthentication(BaseAuthentication):
             identity = verify_access_jwt(token)
         except AccessDenied as exc:
             # The reason only, never the token itself.
-            logger.info("console sign-in refused: %s", exc)
+            logger.warning("console sign-in refused: %s", exc)
             raise AuthenticationFailed("Cloudflare Access token rejected.")
         return self._user_for(identity.email), identity
 
