@@ -548,6 +548,14 @@ class PromptTests(TestCase):
             self.assertIn("Mena", prompt, name)
             self.assertNotIn("\u2014", prompt, name)
 
+    def test_prompt_does_not_invite_definitions(self):
+        from .prompts import SYSTEM_PROMPT
+
+        # Asking the model to explain terms is how it came to expand MCP
+        # as something it is not.
+        self.assertNotIn("say briefly what it means", SYSTEM_PROMPT)
+        self.assertIn("Never define or expand a term", SYSTEM_PROMPT)
+
     def test_system_prompt_still_formats(self):
         from .prompts import SYSTEM_PROMPT
 
