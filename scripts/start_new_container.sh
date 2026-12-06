@@ -17,6 +17,26 @@ mv /home/ec2-user/app/scripts/.env /home/ec2-user/app
 
 echo "Completed fetch_env()... Continuing"
 
+# Record this deploy for the console's Health page. It goes into .env, which
+# fetch_env has just written fresh and docker-compose reads for the backend,
+# so the new container starts with it. Chosen over a database write after
+# migrations: that would race the backend's own migrate on start, and a
+# database row would survive a deploy that never brought the new code up.
+# A plain restart keeps these values; only a deploy changes them.
+# The commit comes from CodeDeploy when the instance role may read it;
+# without that the page shows the time alone.
+REVISION=$(aws deploy get-deployment --deployment-id "${DEPLOYMENT_ID:-}" \
+  --query "deploymentInfo.revision.gitHubLocation.commitId" --output text 2>/dev/null || true)
+case "$REVISION" in
+  *[!0-9a-f]*|"") REVISION="" ;;
+esac
+{
+  # A blank line first, in case the file does not end with a newline.
+  echo ""
+  echo "DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "DEPLOY_REVISION=$REVISION"
+} >> /home/ec2-user/app/.env
+
 cd /home/ec2-user/app || exit 1
 
 echo "Building and starting Docker containers..."
