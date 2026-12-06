@@ -104,8 +104,10 @@ def scrub_contact(text: str) -> str:
 def _scrub_pattern(terms: list[str]) -> re.Pattern[str] | None:
     words = [re.escape(t) for t in terms if t]
     # Lookarounds rather than \b, which never matches next to a term that
-    # starts or ends with punctuation ("Acme Corp.", "C++").
-    return re.compile(r"(?<!\w)(?:" + "|".join(words) + r")(?!\w)") if words else None
+    # starts or ends with punctuation ("Acme Corp.", "C++"). Case is ignored
+    # so an all-caps heading in the résumé is caught too.
+    pattern = r"(?<!\w)(?:" + "|".join(words) + r")(?!\w)"
+    return re.compile(pattern, re.IGNORECASE) if words else None
 
 
 def scrub(text: str) -> str:

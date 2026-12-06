@@ -212,7 +212,8 @@ Two parts, both shown in the owner console:
 
 ```env
 UMAMI_APP_SECRET=a-long-random-string
-# Only if the database password is not URL-safe: the full URL, percent-encoded.
+# Required. The full URL, password percent-encoded if needed:
+# postgresql://<user>:<password>@database:5432/<db name>?schema=umami
 UMAMI_DATABASE_URL=
 ANALYTICS_CLICKS_ENABLED=true
 ANALYTICS_CLICK_RATE=120        # click batches per IP per hour

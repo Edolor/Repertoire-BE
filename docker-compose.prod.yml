@@ -91,12 +91,13 @@ services:
   # site database (created on first start). Internal only: nginx serves the
   # tracker publicly at stats.aghoghomena.com and the dashboard at
   # analytics.aghoghomena.com behind Cloudflare Access
-  # (deploy/nginx/analytics.conf). The database password must be URL-safe
-  # here, or put a percent-encoded copy in UMAMI_DATABASE_URL instead.
+  # (deploy/nginx/analytics.conf). UMAMI_DATABASE_URL is required and set in
+  # full on the server: Compose v1 cannot nest variables inside a default, so
+  # the URL is not assembled here. Percent-encode the password if needed.
   umami:
     image: ghcr.io/umami-software/umami:3.5.1
     environment:
-      DATABASE_URL: ${UMAMI_DATABASE_URL:-postgresql://${DATABASE_USER}:${DATABASE_PASSWORD}@database:5432/${DATABASE_NAME}?schema=umami}
+      DATABASE_URL: ${UMAMI_DATABASE_URL}
       APP_SECRET: ${UMAMI_APP_SECRET:-}
       DISABLE_TELEMETRY: "1"
       # Only the owner console may show the dashboard in a frame.

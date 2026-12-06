@@ -728,8 +728,9 @@ class ProductNameTests(TestCase):
             scrub("Built the MCP client every Lumen agent uses, then Q.Desk."),
             "Built the MCP client every the desktop app agent uses, then the desktop app.",
         )
-        # Whole word, case as written, punctuation taken literally.
-        for kept in ("lumen", "Lumens", "illuminate", "QxDesk"):
+        # Any case, whole word only, punctuation taken literally.
+        self.assertEqual(scrub("LUMEN and lumen"), "the desktop app and the desktop app")
+        for kept in ("Lumens", "illuminate", "QxDesk"):
             self.assertEqual(scrub(kept), kept)
 
     @override_settings(ASSISTANT_SCRUB_TERMS=["Acme Corp.", "C++", ".NET Labs"],
