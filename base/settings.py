@@ -270,6 +270,10 @@ ASSISTANT_DAILY_TOKEN_BUDGET = int(
 )
 # Dollars per million chat tokens, for the console's cost estimate only.
 # Defaults: Gemini 2.5 Flash-Lite list prices for text.
+# Words the assistant's index replaces before chunking, comma separated (an
+# employer's internal names). Set on the server only; empty means none.
+ASSISTANT_SCRUB_TERMS = [t.strip() for t in os.getenv("ASSISTANT_SCRUB_TERMS", "").split(",") if t.strip()]
+ASSISTANT_SCRUB_REPLACEMENT = os.getenv("ASSISTANT_SCRUB_REPLACEMENT", "the agentic desktop app")
 ASSISTANT_PRICE_INPUT_PER_MTOK = float(os.getenv("ASSISTANT_PRICE_INPUT_PER_MTOK", "0.10"))
 ASSISTANT_PRICE_OUTPUT_PER_MTOK = float(os.getenv("ASSISTANT_PRICE_OUTPUT_PER_MTOK", "0.40"))
 

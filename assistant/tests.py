@@ -719,16 +719,24 @@ class ProductNameTests(TestCase):
         self.assertFalse(is_about_mena("https://www.aghoghomena.com/writing/pst2025-industry-summit"))
         self.assertFalse(is_about_mena("https://www.aghoghomena.com/writing/one-agent-five-frameworks"))
 
+    @override_settings(ASSISTANT_SCRUB_TERMS=["Lumen", "Q.Desk"],
+                       ASSISTANT_SCRUB_REPLACEMENT="the desktop app")
     def test_the_internal_product_name_never_reaches_the_index(self):
         from .management.commands.ingest_site import scrub
 
         self.assertEqual(
-            scrub("Built the MCP client every Lumen agent uses."),
-            "Built the MCP client every the agentic desktop app agent uses.",
+            scrub("Built the MCP client every Lumen agent uses, then Q.Desk."),
+            "Built the MCP client every the desktop app agent uses, then the desktop app.",
         )
-        # Whole word, case as written: other words are left alone.
-        for kept in ("lumen softener", "Lumenation", "prelumenated"):
+        # Whole word, case as written, punctuation taken literally.
+        for kept in ("lumen", "Lumens", "illuminate", "QxDesk"):
             self.assertEqual(scrub(kept), kept)
+
+    @override_settings(ASSISTANT_SCRUB_TERMS=[])
+    def test_no_scrub_terms_leaves_text_alone(self):
+        from .management.commands.ingest_site import scrub
+
+        self.assertEqual(scrub("Every Lumen agent."), "Every Lumen agent.")
 
 
 EXTRACT_HTML = """<html><head><title>Work | Aghoghomena Akasukpe</title>
@@ -1129,6 +1137,7 @@ class IngestTests(TestCase):
         self.assertNotIn("Skip to content", doc.chunk)
         self.assertNotIn("Ask an AI", doc.chunk)
 
+    @override_settings(ASSISTANT_SCRUB_TERMS=["Lumen"])
     def test_product_name_is_replaced_in_every_source(self):
         from .management.commands import ingest_site as ingest
 

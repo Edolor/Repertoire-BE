@@ -55,6 +55,7 @@ from urllib.parse import urlparse
 from xml.etree import ElementTree
 
 import requests
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 from pypdf import PdfReader
@@ -97,14 +98,19 @@ def scrub_contact(text: str) -> str:
     return EMAIL.sub(PUBLIC_EMAIL, text)
 
 
-# The employer's internal product name appears in the public résumé. The
-# site itself never names it, and the assistant should not either.
-PRODUCT_NAME = re.compile(r"\bLumen\b")
+# Names the public résumé mentions but the assistant must not repeat, such
+# as an employer's internal product name. The words live in the server's
+# settings (ASSISTANT_SCRUB_TERMS), never in this public code.
+def _scrub_pattern(terms: list[str]) -> re.Pattern[str] | None:
+    words = [re.escape(t) for t in terms if t]
+    return re.compile(r"\b(?:" + "|".join(words) + r")\b") if words else None
 
 
 def scrub(text: str) -> str:
     """Everything every source goes through before it is chunked."""
-    return PRODUCT_NAME.sub("the agentic desktop app", scrub_contact(text))
+    text = scrub_contact(text)
+    pattern = _scrub_pattern(settings.ASSISTANT_SCRUB_TERMS)
+    return pattern.sub(settings.ASSISTANT_SCRUB_REPLACEMENT, text) if pattern else text
 
 
 # The home page, the About page and the reference cards are about Mena and
