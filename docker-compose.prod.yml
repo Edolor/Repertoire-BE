@@ -87,6 +87,28 @@ services:
       - server-side
     restart: unless-stopped
 
+  # Umami web analytics. Its tables live in their own "umami" schema in the
+  # site database (created on first start). Internal only: nginx serves the
+  # tracker publicly at stats.aghoghomena.com and the dashboard at
+  # analytics.aghoghomena.com behind Cloudflare Access
+  # (deploy/nginx/analytics.conf). The database password must be URL-safe
+  # here, or put a percent-encoded copy in UMAMI_DATABASE_URL instead.
+  umami:
+    image: ghcr.io/umami-software/umami:3.5.1
+    environment:
+      DATABASE_URL: ${UMAMI_DATABASE_URL:-postgresql://${DATABASE_USER}:${DATABASE_PASSWORD}@database:5432/${DATABASE_NAME}?schema=umami}
+      APP_SECRET: ${UMAMI_APP_SECRET:-}
+      DISABLE_TELEMETRY: "1"
+      # Only the owner console may show the dashboard in a frame.
+      ALLOWED_FRAME_URLS: https://command.aghoghomena.com
+    expose:
+      - "3000"
+    networks:
+      - server-side
+    depends_on:
+      - database
+    restart: unless-stopped
+
   database:
     # postgres:17 plus the vector extension the assistant needs. Same major
     # as the data volume (a new one needs pg_upgrade) and the same Debian

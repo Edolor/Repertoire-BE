@@ -163,6 +163,29 @@ ASSISTANT_PRICE_OUTPUT_PER_MTOK=0.40
 The staff user is the account whose email signs in to Access. Create it
 once with `python manage.py createsuperuser` inside the backend container.
 
+### Site analytics
+
+Two parts, both shown in the owner console:
+
+- **Umami** (the `umami` service) counts visits, pages, referrers, countries
+  and devices without cookies. The site loads its tracker from
+  `stats.aghoghomena.com`; the dashboard is at `analytics.aghoghomena.com`
+  behind Cloudflare Access (`deploy/nginx/analytics.conf`).
+- **Click heatmap** (the `analytics` app). The site posts anonymous click
+  positions to `POST /analytics/clicks/`: no IP, no visitor id, no text,
+  only the page path, the window width bucket, the click position and the
+  tag clicked. The console draws them over the page. Delete old clicks with
+  `python manage.py purge_clicks`.
+
+```env
+UMAMI_APP_SECRET=a-long-random-string
+# Only if the database password is not URL-safe: the full URL, percent-encoded.
+UMAMI_DATABASE_URL=
+ANALYTICS_CLICKS_ENABLED=true
+ANALYTICS_CLICK_RATE=120        # click batches per IP per hour
+ANALYTICS_RETENTION_DAYS=90     # what purge_clicks keeps
+```
+
 ### Site assistant
 
 `POST /assistant/message/` answers questions about the portfolio from site content stored in pgvector, and streams the reply as server-sent events. The Gemini SDK runs in its own container, `llm-gateway`, which the backend reaches over the internal network.

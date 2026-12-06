@@ -7,6 +7,8 @@ from .views import (
     DocumentSourcesView,
     DocumentViewSet,
     ExperienceViewSet,
+    HeatmapPagesView,
+    HeatmapView,
     HonourViewSet,
     IngestRunViewSet,
     UsageView,
@@ -28,6 +30,8 @@ router.register("ingest-runs", IngestRunViewSet)
 urlpatterns = [
     path("whoami/", WhoAmIView.as_view(), name="whoami"),
     path("usage/", UsageView.as_view(), name="usage"),
+    path("heatmap/", HeatmapView.as_view(), name="heatmap"),
+    path("heatmap/pages/", HeatmapPagesView.as_view(), name="heatmap-pages"),
     # Before the router, whose documents/<pk>/ would otherwise take "sources".
     path("documents/sources/", DocumentSourcesView.as_view(), name="document-sources"),
     *router.urls,

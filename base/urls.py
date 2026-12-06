@@ -12,6 +12,7 @@ urlpatterns = [
     path('about/', include("about.urls")),
     path('assistant/', include("assistant.urls")),
     path('command/', include('command.urls')),
+    path('analytics/', include('analytics.urls')),
 ]
 
 if settings.DEBUG:

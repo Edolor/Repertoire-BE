@@ -32,6 +32,10 @@ sudo docker-compose -f docker-compose.prod.yml up --build -d llm-gateway \
 sudo docker-compose -f docker-compose.prod.yml up -d phoenix \
   || echo "phoenix did not start; the assistant runs without tracing"
 
+# Umami the same way: if it cannot start, the site simply records no visits.
+sudo docker-compose -f docker-compose.prod.yml up -d umami \
+  || echo "umami did not start; the site runs without visit analytics"
+
 echo "Waiting for database to be ready..."
 sleep 10  # Ensure PostgreSQL starts before running migrations
 

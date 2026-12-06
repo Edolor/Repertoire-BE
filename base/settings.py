@@ -49,6 +49,7 @@ INSTALLED_APPS = [
     'about.apps.AboutConfig',
     'assistant.apps.AssistantConfig',
     'command.apps.CommandConfig',
+    'analytics.apps.AnalyticsConfig',
     'gdstorage',
 ]
 
@@ -294,3 +295,8 @@ COMMAND_DEV_EMAIL = os.getenv("COMMAND_DEV_EMAIL", "")
 # Where the console asks the public site to rebuild a page after an edit.
 SITE_REVALIDATE_URL = os.getenv("SITE_REVALIDATE_URL", "")
 SITE_REVALIDATE_SECRET = os.getenv("SITE_REVALIDATE_SECRET", "")
+
+# Click heatmap (analytics/). Anonymous clicks from the public site.
+ANALYTICS_CLICKS_ENABLED = os.getenv("ANALYTICS_CLICKS_ENABLED", "true") == "true"
+ANALYTICS_CLICK_RATE = int(os.getenv("ANALYTICS_CLICK_RATE", "120"))  # batches per IP per hour
+ANALYTICS_RETENTION_DAYS = int(os.getenv("ANALYTICS_RETENTION_DAYS", "90"))

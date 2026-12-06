@@ -11,6 +11,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from about.models import Experience, Honour
+from analytics.heatmap import heatmap, pages
+from analytics.models import Click
+from analytics.views import clean_path
 from assistant.models import Conversation, Document
 from contact.models import Contact
 
@@ -320,3 +323,30 @@ class IngestRunViewSet(
         # Committed above, so the thread sees the row.
         ingest.launch(run.pk)
         return Response(self.get_serializer(run).data, status=status.HTTP_201_CREATED)
+
+
+def _days(request, default=30):
+    raw = request.query_params.get("days", str(default)).strip()
+    if not raw.isdigit() or not 1 <= int(raw) <= 365:
+        raise ValidationError({"days": "Use a whole number from 1 to 365."})
+    return int(raw)
+
+
+class HeatmapPagesView(ConsoleAPIView, APIView):
+    """Pages with clicks in the last ?days= (default 30), most clicked first."""
+
+    def get(self, request):
+        return Response(pages(_days(request)))
+
+
+class HeatmapView(ConsoleAPIView, APIView):
+    """Binned clicks for ?path= and ?device= (desktop or mobile)."""
+
+    def get(self, request):
+        path = clean_path(request.query_params.get("path", ""))
+        if path is None:
+            raise ValidationError({"path": "Use a site path such as /about."})
+        device = request.query_params.get("device", Click.DESKTOP)
+        if device not in (Click.DESKTOP, Click.MOBILE):
+            raise ValidationError({"device": "Use desktop or mobile."})
+        return Response(heatmap(path, device, _days(request)))
