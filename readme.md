@@ -206,8 +206,9 @@ Two parts, both shown in the owner console:
 - **Click heatmap** (the `analytics` app). The site posts anonymous click
   positions to `POST /analytics/clicks/`: no IP, no visitor id, no text,
   only the page path, the window width bucket, the click position and the
-  tag clicked. The console draws them over the page. Delete old clicks with
-  `python manage.py purge_clicks`.
+  tag clicked. The console draws them over the page. `python manage.py
+  purge_clicks` deletes old clicks; `scripts/install_docker.sh` installs a
+  cron entry that runs it nightly at 03:30.
 
 ```env
 UMAMI_APP_SECRET=a-long-random-string
