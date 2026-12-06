@@ -27,6 +27,11 @@ if [ $? -eq 0 ]; then
     # Check if upload was successful
     if [ $? -eq 0 ]; then
         echo "Backup uploaded to S3 successfully."
+        # Tell the console's Health page the backup worked. Only after the
+        # upload, and never allowed to fail the backup: if the backend is
+        # down the page shows the backup as late, which is true enough.
+        sudo docker exec -i app_backend_1 python manage.py heartbeat backup \
+            || echo "Could not record the backup on the Health page."
     else
         echo "Error uploading to S3."
     fi

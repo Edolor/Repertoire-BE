@@ -71,3 +71,28 @@ class IngestRun(models.Model):
 
     def __str__(self):
         return f"{self.started_at:%Y-%m-%d %H:%M} ingest {self.status}"
+
+
+class Heartbeat(models.Model):
+    """When a scheduled job last finished well.
+
+    Jobs that run outside a request (the backup, the click purge) touch
+    their row on success. The console's Health page reads the age: a job
+    that stopped running leaves an old time behind instead of an error
+    nobody sees.
+    """
+
+    BACKUP = "backup"
+    PURGE_CLICKS = "purge_clicks"
+    NAMES = (
+        (BACKUP, "backup"),
+        (PURGE_CLICKS, "purge_clicks"),
+    )
+
+    name = models.CharField(max_length=32, primary_key=True, choices=NAMES)
+    last_ok_at = models.DateTimeField()
+    # A short line from the job, such as how many rows it deleted.
+    last_detail = models.CharField(max_length=200, blank=True)
+
+    def __str__(self):
+        return f"{self.name} ok at {self.last_ok_at:%Y-%m-%d %H:%M}"
