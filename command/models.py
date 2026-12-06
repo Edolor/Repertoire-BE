@@ -32,3 +32,42 @@ class AuditEntry(models.Model):
 
     def __str__(self):
         return f"{self.at:%Y-%m-%d %H:%M} {self.actor_email} {self.action} {self.model} {self.object_id}"
+
+
+class IngestRun(models.Model):
+    """One run of ingest_site started from the console.
+
+    At most one runs at a time: the database refuses a second row whose
+    status is running.
+    """
+
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    STATUSES = (
+        (RUNNING, "running"),
+        (SUCCEEDED, "succeeded"),
+        (FAILED, "failed"),
+    )
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    started_at = models.DateTimeField(default=timezone.now)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(max_length=9, choices=STATUSES, default=RUNNING)
+    started_by = models.CharField(max_length=254)
+    # A dry run lists what would change and changes nothing.
+    dry_run = models.BooleanField(default=False)
+    output = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-started_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["status"],
+                condition=models.Q(status="running"),
+                name="command_one_running_ingest",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.started_at:%Y-%m-%d %H:%M} ingest {self.status}"

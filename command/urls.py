@@ -4,8 +4,12 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     ContactViewSet,
     ConversationViewSet,
+    DocumentSourcesView,
+    DocumentViewSet,
     ExperienceViewSet,
     HonourViewSet,
+    IngestRunViewSet,
+    UsageView,
     WhoAmIView,
 )
 
@@ -18,8 +22,13 @@ router.register("experiences", ExperienceViewSet)
 router.register("honours", HonourViewSet)
 router.register("contacts", ContactViewSet)
 router.register("conversations", ConversationViewSet, basename="conversation")
+router.register("documents", DocumentViewSet)
+router.register("ingest-runs", IngestRunViewSet)
 
 urlpatterns = [
     path("whoami/", WhoAmIView.as_view(), name="whoami"),
+    path("usage/", UsageView.as_view(), name="usage"),
+    # Before the router, whose documents/<pk>/ would otherwise take "sources".
+    path("documents/sources/", DocumentSourcesView.as_view(), name="document-sources"),
     *router.urls,
 ]

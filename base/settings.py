@@ -267,6 +267,10 @@ ASSISTANT_RATE_DAILY = os.getenv("ASSISTANT_RATE_DAILY", "200/day")
 ASSISTANT_DAILY_TOKEN_BUDGET = int(
     os.getenv("ASSISTANT_DAILY_TOKEN_BUDGET", "3000000")
 )
+# Dollars per million chat tokens, for the console's cost estimate only.
+# Defaults: Gemini 2.5 Flash-Lite list prices for text.
+ASSISTANT_PRICE_INPUT_PER_MTOK = float(os.getenv("ASSISTANT_PRICE_INPUT_PER_MTOK", "0.10"))
+ASSISTANT_PRICE_OUTPUT_PER_MTOK = float(os.getenv("ASSISTANT_PRICE_OUTPUT_PER_MTOK", "0.40"))
 
 # Tracing (assistant/tracing.py). Spans go out over OTLP/HTTP only when
 # OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is set;

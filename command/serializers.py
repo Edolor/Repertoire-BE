@@ -5,7 +5,10 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from about.models import Experience, Honour
+from assistant.models import Document
 from contact.models import Contact
+
+from .models import IngestRun
 
 logger = logging.getLogger(__name__)
 
@@ -112,3 +115,31 @@ class ConversationDetailSerializer(ConversationSerializer):
     def get_messages(self, conversation):
         rows = conversation.messages.order_by("created_at", "id")
         return MessageSerializer(rows, many=True).data
+
+
+class DocumentSerializer(serializers.ModelSerializer):
+    """Only the curation switch can change. The text comes from ingest_site
+    and is matched to it by content_hash, so an edited chunk would keep the
+    vector and hash of the text it replaced."""
+
+    has_vector = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Document
+        fields = ["id", "source_url", "title", "chunk", "is_embedded", "has_vector", "updated_at"]
+        read_only_fields = ["id", "source_url", "title", "chunk", "has_vector", "updated_at"]
+
+    def get_has_vector(self, document):
+        return document.embedding is not None
+
+
+class SourceSwitchSerializer(serializers.Serializer):
+    source_url = serializers.CharField(max_length=500)
+    is_embedded = serializers.BooleanField()
+
+
+class IngestRunSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = IngestRun
+        fields = ["id", "started_at", "finished_at", "status", "started_by", "dry_run", "output"]
+        read_only_fields = ["id", "started_at", "finished_at", "status", "started_by", "output"]

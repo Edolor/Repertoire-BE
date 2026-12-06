@@ -125,8 +125,13 @@ class ConversationListTests(DevConsoleTestCase):
         self.assertIn("outcome", response.json())
 
     def test_filter_by_date_includes_both_ends(self):
-        convs = make_conversations()
-        today = timezone.localdate()
+        # Fixed times at midday, so the test means the same at any hour.
+        noon = timezone.now().replace(hour=12, minute=0, second=0, microsecond=0)
+        ages = {name: timezone.now() - (noon - timedelta(days=d))
+                for name, d in (("today", 0), ("one", 1), ("two", 2), ("three", 3))}
+        convs = {name: conversation(age, ("user", name, "", None, None))
+                 for name, age in ages.items()}
+        today = noon.date()
 
         response = self.client.get(
             CONVERSATIONS,
@@ -134,10 +139,8 @@ class ConversationListTests(DevConsoleTestCase):
              "until": (today - timedelta(days=1)).isoformat()},
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        ids = {r["id"] for r in response.json()}
-        self.assertIn(str(convs["empty"].id), ids)
-        self.assertNotIn(str(convs["unfinished"].id), ids)
-        self.assertNotIn(str(convs["answered"].id), ids)
+        self.assertEqual({r["id"] for r in response.json()},
+                         {str(convs["one"].id), str(convs["two"].id)})
 
     def test_bad_date_is_400(self):
         for name in ("since", "until"):

@@ -25,6 +25,11 @@ def _plain(value):
 # the log, so only its id and timestamps are kept.
 SNAPSHOT_FIELDS = {
     "contact.contact": ["id", "created", "read_at"],
+    # The curation switch is all the console changes; the chunk text and its
+    # 768-number vector would only bloat the log.
+    "assistant.document": ["id", "source_url", "is_embedded"],
+    # The output is the command's log, which the run row already keeps.
+    "command.ingestrun": ["id", "started_at", "status", "started_by", "dry_run"],
 }
 
 

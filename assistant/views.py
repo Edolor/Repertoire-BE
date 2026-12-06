@@ -191,6 +191,7 @@ def _message(request, root):
         )
     if not ok:
         _outcome(root, "rate_limited", **{"ratelimit.retry_after_s": retry})
+        ratelimit.note_rate_limited()
         return JsonResponse(
             {"error": "rate_limited", "retryAfter": retry}, status=429
         )
