@@ -70,6 +70,17 @@ class ClickRecorderTests(TestCase):
         self.assertEqual(post(self.client, {"path": "/", "w": 50, "clicks": []}).status_code, 400)
         self.assertEqual(post(self.client, "[" * 5000 + "]" * 5000).status_code, 400)
 
+    def test_non_finite_numbers_are_bad_values_not_errors(self):
+        # json.loads takes NaN, Infinity and 1e400; int() of them raises.
+        for w in ("NaN", "Infinity", "-Infinity", "1e400"):
+            body = '{"path": "/", "w": %s, "clicks": []}' % w
+            self.assertEqual(post(self.client, body).status_code, 400, w)
+        body = ('{"path": "/", "w": 800, "clicks": [{"x": NaN, "y": 1}, '
+                '{"x": 1, "y": Infinity}, {"x": 1e400, "y": 1}, {"x": 10, "y": 20}]}')
+        self.assertEqual(post(self.client, body).status_code, 204)
+        click = Click.objects.get()
+        self.assertEqual((click.dx, click.y), (10 - 400, 20))
+
     def test_json_only(self):
         response = post(self.client, "path=/", content_type="application/x-www-form-urlencoded")
         self.assertEqual(response.status_code, 415)

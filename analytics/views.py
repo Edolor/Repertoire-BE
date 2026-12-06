@@ -6,6 +6,7 @@ top, w the window width. Answers 204 whether or not anything is stored, so
 the page learns nothing from it.
 """
 import json
+import math
 import re
 
 from django.conf import settings
@@ -25,6 +26,9 @@ _TAG = re.compile(r"^[a-z][a-z0-9-]{0,15}$")
 
 def _int(value, low, high):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    # json.loads accepts NaN, Infinity and 1e400, which int() cannot take.
+    if isinstance(value, float) and not math.isfinite(value):
         return None
     value = int(value)
     return value if low <= value <= high else None
