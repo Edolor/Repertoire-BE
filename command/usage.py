@@ -20,6 +20,16 @@ def _cost(input_tokens: int, output_tokens: int) -> float:
     )
 
 
+def budget_today() -> dict:
+    """Today's token spend against the daily budget, on the UTC day the
+    budget resets on. The Usage and Health pages both read it."""
+    return {
+        "budget": settings.ASSISTANT_DAILY_TOKEN_BUDGET,
+        "spent_today": ratelimit.spent_on(datetime.now(dt_timezone.utc).date()),
+        "paused": (not settings.ASSISTANT_ENABLED) or ratelimit.budget_exceeded(),
+    }
+
+
 def daily_usage(days: int) -> dict:
     today = datetime.now(dt_timezone.utc).date()
     first = today - timedelta(days=days - 1)
@@ -64,9 +74,7 @@ def daily_usage(days: int) -> dict:
         )
 
     return {
-        "budget": settings.ASSISTANT_DAILY_TOKEN_BUDGET,
-        "spent_today": ratelimit.spent_on(today),
-        "paused": (not settings.ASSISTANT_ENABLED) or ratelimit.budget_exceeded(),
+        **budget_today(),
         "prices_per_mtok": {
             "input": settings.ASSISTANT_PRICE_INPUT_PER_MTOK,
             "output": settings.ASSISTANT_PRICE_OUTPUT_PER_MTOK,

@@ -23,6 +23,7 @@ from .authentication import CloudflareAccessAuthentication
 from .models import AuditEntry, IngestRun
 from .revalidate import notify_about_changed
 from .conversations import OUTCOMES, with_summary
+from .health import run_checks
 from .serializers import (
     ContactSerializer,
     ConversationDetailSerializer,
@@ -222,6 +223,16 @@ class UsageView(ConsoleAPIView, APIView):
         if not raw.isdigit() or not 1 <= int(raw) <= 90:
             raise ValidationError({"days": "Use a whole number from 1 to 90."})
         return Response(daily_usage(int(raw)))
+
+
+class HealthView(ConsoleAPIView, APIView):
+    """Whether the parts that fail quietly are fine: the database, the last
+    deploy, the backup, the HTTPS certificates, the click purge, today's
+    assistant budget, Phoenix and Umami. Each check is ok, warning or
+    failing with one sentence; "status" is the worst of them."""
+
+    def get(self, request):
+        return Response(run_checks())
 
 
 class DocumentSourcesView(ConsoleAPIView, APIView):

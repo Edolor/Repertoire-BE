@@ -163,6 +163,38 @@ ASSISTANT_PRICE_OUTPUT_PER_MTOK=0.40
 The staff user is the account whose email signs in to Access. Create it
 once with `python manage.py createsuperuser` inside the backend container.
 
+#### Health
+
+`GET /command/health/` answers whether the parts that fail quietly are fine.
+Each check is `ok`, `warning` or `failing` with one plain sentence, and
+`status` is the worst of them:
+
+| Check | Warning | Failing |
+| --- | --- | --- |
+| API and database | slow (1 s or more) or migrations not applied | no answer |
+| Last deploy | no deploy recorded | |
+| Database backup | over 26 hours old, or never ran | over 50 hours old |
+| HTTPS certificates | under 21 days left | under 7 days, invalid, or no answer |
+| Nightly click purge | over 26 hours old, or never ran | |
+| Assistant budget today | 80% of the daily token budget | 100% (the assistant is paused) |
+| Phoenix and Umami | no address set | no answer within 2 seconds, or an error status |
+
+The certificate, Phoenix and Umami checks run side by side, time out after
+2 seconds and are cached for a minute. Nothing in the answer names an
+internal address or carries an error's text.
+
+Two jobs report in when they finish well, with `python manage.py heartbeat
+<name>`: `scripts/dump_to_s3.sh` runs `heartbeat backup` after a successful
+upload (a failure there never fails the backup), and `purge_clicks` records
+itself. `scripts/start_new_container.sh` writes `DEPLOYED_AT` and
+`DEPLOY_REVISION` into `.env` on each deploy.
+
+```env
+HEALTH_CERT_HOSTS=www.aghoghomena.com,api.aghoghomena.com
+HEALTH_PHOENIX_URL=http://phoenix:6006/healthz
+HEALTH_UMAMI_URL=http://umami:3000/api/heartbeat
+```
+
 ### Site analytics
 
 Two parts, both shown in the owner console:
