@@ -139,6 +139,30 @@ EXTERNAL_HOSTNAME=your-external-hostname
 
 Make sure to replace the placeholder values with your actual credentials and configurations.
 
+### Owner console
+
+The console API under `/command/` answers only requests that carry a valid
+Cloudflare Access token for an active staff user. With either Cloudflare
+value empty it answers 503, so a missing setting fails closed.
+
+```env
+# Cloudflare Zero Trust > Access > Applications > the console app
+CF_ACCESS_TEAM_DOMAIN=yourteam.cloudflareaccess.com
+CF_ACCESS_AUD=the-application-audience-tag
+# Where the console asks the public site to rebuild /about after an edit.
+SITE_REVALIDATE_URL=https://www.aghoghomena.com/api/revalidate
+# The same value as REVALIDATE_SECRET in the site's Vercel settings.
+SITE_REVALIDATE_SECRET=a-long-random-string
+# Local development only: honoured only when DEBUG=true.
+COMMAND_DEV_EMAIL=
+# Dollars per million chat tokens, for the usage page's cost estimate.
+ASSISTANT_PRICE_INPUT_PER_MTOK=0.10
+ASSISTANT_PRICE_OUTPUT_PER_MTOK=0.40
+```
+
+The staff user is the account whose email signs in to Access. Create it
+once with `python manage.py createsuperuser` inside the backend container.
+
 ### Site assistant
 
 `POST /assistant/message/` answers questions about the portfolio from site content stored in pgvector, and streams the reply as server-sent events. The Gemini SDK runs in its own container, `llm-gateway`, which the backend reaches over the internal network.
