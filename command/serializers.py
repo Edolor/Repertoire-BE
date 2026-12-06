@@ -21,6 +21,18 @@ class ExperienceSerializer(serializers.ModelSerializer):
         fields = "__all__"
         read_only_fields = ["created_at"]
 
+    def validate(self, attrs):
+        # Only when a date is being set, so an older row with dates the
+        # wrong way round can still have its text edited.
+        if "start_date" in attrs or "end_date" in attrs:
+            start = attrs.get("start_date", getattr(self.instance, "start_date", None))
+            end = attrs.get("end_date", getattr(self.instance, "end_date", None))
+            if start and end and end < start:
+                raise serializers.ValidationError(
+                    {"end_date": "End date must be on or after the start date."}
+                )
+        return attrs
+
 
 class BannerField(serializers.ImageField):
     """An image field whose URL may be missing.

@@ -134,6 +134,29 @@ class ExperienceAPITests(AboutWriteTestCase):
         self.assertFalse(AuditEntry.objects.exists())
         self.notify.assert_not_called()
 
+    def test_experience_end_before_start_400(self):
+        response = self.refused(
+            "post", EXPERIENCES, status.HTTP_400_BAD_REQUEST,
+            data=experience_payload(start_date="2020-01-01", end_date="2019-01-01"),
+            format="json",
+        )
+        self.assertIn("end_date", response.json())
+        self.assertFalse(Experience.objects.exists())
+
+        pk = self.client.post(
+            EXPERIENCES, experience_payload(start_date="2020-01-01", end_date=None),
+            format="json",
+        ).json()["id"]
+        self.notify.reset_mock()
+        response = self.refused(
+            "patch", f"{EXPERIENCES}{pk}/", status.HTTP_400_BAD_REQUEST,
+            data={"end_date": "2019-01-01"}, format="json",
+        )
+        self.assertIn("end_date", response.json())
+        self.assertIsNone(Experience.objects.get(pk=pk).end_date)
+        self.assertEqual(AuditEntry.objects.count(), 1)
+        self.notify.assert_not_called()
+
     def test_experience_ongoing_end_date_null_ok(self):
         response = self.client.post(
             EXPERIENCES, experience_payload(end_date=None), format="json"
