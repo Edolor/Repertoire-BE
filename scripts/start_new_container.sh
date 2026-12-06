@@ -28,6 +28,10 @@ sudo docker-compose -f docker-compose.prod.yml up --build -d database backend ng
 sudo docker-compose -f docker-compose.prod.yml up --build -d llm-gateway \
   || echo "llm-gateway did not start; the API runs without the assistant"
 
+# Phoenix too: if it cannot start, traces are dropped and nothing else changes.
+sudo docker-compose -f docker-compose.prod.yml up -d phoenix \
+  || echo "phoenix did not start; the assistant runs without tracing"
+
 echo "Waiting for database to be ready..."
 sleep 10  # Ensure PostgreSQL starts before running migrations
 

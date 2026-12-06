@@ -56,6 +56,9 @@ services:
       - /etc/ssl/cloudflare/nginx.conf:/etc/nginx/nginx.conf:ro
       - /etc/ssl/cloudflare/cloudflare.crt:/etc/ssl/cloudflare/cloudflare.crt:ro  # SSL certificate
       - /etc/ssl/cloudflare/cloudflare.key:/etc/ssl/cloudflare/cloudflare.key:ro  # SSL certificate key
+      # Cloudflare's origin-pull CA, for Authenticated Origin Pulls. Put the
+      # file on the host before deploying, or Docker creates a directory here.
+      - /etc/ssl/cloudflare/origin-pull-ca.pem:/etc/ssl/cloudflare/origin-pull-ca.pem:ro
       - static_volume:/vol/static
       - media_volume:/vol/media
     networks:
@@ -65,6 +68,24 @@ services:
       - "443:443"  # HTTPS traffic
     depends_on:
       - backend
+
+  # Arize Phoenix for the assistant's traces. Internal only: nginx serves it
+  # at traces.aghoghomena.com (deploy/nginx/traces.conf) behind Cloudflare
+  # Access. Its own sign-in stays on until Authenticated Origin Pulls is
+  # confirmed; with it on, PHOENIX_SECRET must be set or Phoenix will not start.
+  phoenix:
+    image: arizephoenix/phoenix:version-22.1.0
+    environment:
+      PHOENIX_WORKING_DIR: /mnt/data
+      PHOENIX_ENABLE_AUTH: ${PHOENIX_ENABLE_AUTH:-true}
+      PHOENIX_SECRET: ${PHOENIX_SECRET:-}
+    expose:
+      - "6006"
+    volumes:
+      - phoenix-data:/mnt/data
+    networks:
+      - server-side
+    restart: unless-stopped
 
   database:
     # postgres:17 plus the vector extension the assistant needs. Same major
@@ -82,6 +103,7 @@ networks:
 
 volumes:
   db-data: {}
+  phoenix-data: {}
   json-data: {}
   static_volume: {}  # Declare named volume for static files
   media_volume: {}   # Declare named volume for media files

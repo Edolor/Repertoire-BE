@@ -205,7 +205,7 @@ OTEL_SERVICE_NAME=                                # defaults to site-assistant-b
 
 `ASSISTANT_TRACE_CONTENT` decides what text leaves the process. `full` exports everything as typed. `redacted` passes visitor messages and model answers through the same PII redaction the guardrails use, caps them, and replaces prompts with their length and a hash. `off` exports no free text, only models, counts, scores, timings and outcomes. Retrieved passages are public site text and are exported in full unless the mode is `off`. The gateway records text only when its own `ASSISTANT_TRACE_CONTENT` is `full`, since it has no redactor.
 
-To send traces to a self-hosted Phoenix later, run it next to the stack (the `arizephoenix/phoenix` image, with a volume for its data), keep its port off the public interface, and point both services at it. In `docker-compose.prod.yml` both services read these from `.env`: the backend through `env_file`, the gateway through the variables named under its `environment`:
+Phoenix runs as the `phoenix` service in `docker-compose.prod.yml` (pinned image, `phoenix-data` volume, no public port). nginx serves it at `traces.aghoghomena.com` with the block in `deploy/nginx/traces.conf`, behind Cloudflare Access. Its own sign-in is on (`PHOENIX_ENABLE_AUTH`, default true), which needs `PHOENIX_SECRET` (a random string of 32 characters or more) in `.env`; without it the container does not start and traces are dropped. Point both services at it: In `docker-compose.prod.yml` both services read these from `.env`: the backend through `env_file`, the gateway through the variables named under its `environment`:
 
 ```env
 OTEL_EXPORTER_OTLP_ENDPOINT=http://phoenix:6006
