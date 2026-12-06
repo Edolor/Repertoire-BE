@@ -732,6 +732,18 @@ class ProductNameTests(TestCase):
         for kept in ("lumen", "Lumens", "illuminate", "QxDesk"):
             self.assertEqual(scrub(kept), kept)
 
+    @override_settings(ASSISTANT_SCRUB_TERMS=["Acme Corp.", "C++", ".NET Labs"],
+                       ASSISTANT_SCRUB_REPLACEMENT="X")
+    def test_terms_edged_with_punctuation_are_scrubbed(self):
+        from .management.commands.ingest_site import scrub
+
+        self.assertEqual(
+            scrub("Worked at Acme Corp. on C++ at .NET Labs."),
+            "Worked at X on X at X.",
+        )
+        for kept in ("Acme Corps.", "C++x", "A.NET Labs"):
+            self.assertEqual(scrub(kept), kept)
+
     @override_settings(ASSISTANT_SCRUB_TERMS=[])
     def test_no_scrub_terms_leaves_text_alone(self):
         from .management.commands.ingest_site import scrub

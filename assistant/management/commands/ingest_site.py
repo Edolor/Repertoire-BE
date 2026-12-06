@@ -103,7 +103,9 @@ def scrub_contact(text: str) -> str:
 # settings (ASSISTANT_SCRUB_TERMS), never in this public code.
 def _scrub_pattern(terms: list[str]) -> re.Pattern[str] | None:
     words = [re.escape(t) for t in terms if t]
-    return re.compile(r"\b(?:" + "|".join(words) + r")\b") if words else None
+    # Lookarounds rather than \b, which never matches next to a term that
+    # starts or ends with punctuation ("Acme Corp.", "C++").
+    return re.compile(r"(?<!\w)(?:" + "|".join(words) + r")(?!\w)") if words else None
 
 
 def scrub(text: str) -> str:
