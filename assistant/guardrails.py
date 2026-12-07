@@ -18,7 +18,9 @@ from typing import Optional
 
 from django.conf import settings
 
+from . import tracing
 from .llm import CompletionRequest, Message, get_llm_client
+from .llm.modelmap import resolve as resolve_model
 from .prompts import CLASSIFIER_PROMPT
 
 log = logging.getLogger("assistant")
@@ -31,6 +33,8 @@ class GuardrailResult:
     # PII path: allowed=True but text was rewritten; `notice` is surfaced.
     sanitized: Optional[str] = None
     notice: Optional[str] = None
+    # Which check refused it: "length", "injection" or "classifier".
+    stage: Optional[str] = None
 
 
 _INJECTION = re.compile(
@@ -103,46 +107,96 @@ def classify(text: str) -> GuardrailResult:
     guardrails still apply, so degrading to "allow" here is the safe and
     available posture for a portfolio demo.
     """
-    try:
-        client = get_llm_client()
-        label = client.complete(
-            CompletionRequest(
-                messages=[Message(role="user", content=text)],
-                model="fast-classifier",
-                system_prompt=CLASSIFIER_PROMPT.format(message=text),
-                temperature=0.0,
-                max_tokens=8,
+    req = CompletionRequest(
+        messages=[Message(role="user", content=text)],
+        model="fast-classifier",
+        system_prompt=CLASSIFIER_PROMPT.format(message=text),
+        temperature=0.0,
+        max_tokens=8,
+    )
+    with tracing.span("guard.classifier", tracing.LLM) as span:
+        tracing.llm_request(
+            span,
+            model=resolve_model(req.model),
+            system=req.system_prompt,
+            messages=req.messages,
+            params={"temperature": req.temperature, "max_tokens": req.max_tokens},
+        )
+        try:
+            client = get_llm_client()
+            # Drained here rather than through complete() so the span can
+            # carry the token counts from the last chunk.
+            parts, in_tok, out_tok = [], None, None
+            for chunk in client.stream(req):
+                parts.append(chunk.text)
+                in_tok = chunk.input_tokens or in_tok
+                out_tok = chunk.output_tokens or out_tok
+            label = "".join(parts)
+        except Exception as exc:
+            log.exception("classifier unavailable; allowing (fail-open)")
+            tracing.error(span, exc, "classifier unavailable, allowed")
+            tracing.set_attrs(span, {"assistant.guard.fail_open": True})
+            return GuardrailResult(True)
+        # The label is one of our own words, never visitor text.
+        tracing.llm_response(
+            span, text=None, input_tokens=in_tok, output_tokens=out_tok
+        )
+        label = (label or "").strip().upper()
+        tracing.set_attrs(span, {"assistant.classifier.label": label[:32]})
+        tracing.set_output(span, label[:32])
+        if label.startswith("HARMFUL"):
+            result = GuardrailResult(False, "Message violates content policy.")
+        elif label.startswith("INJECTION"):
+            result = GuardrailResult(
+                False, "Message appears to manipulate the assistant."
             )
-        )
-    except Exception:
-        log.exception("classifier unavailable; allowing (fail-open)")
-        return GuardrailResult(True)
-    label = (label or "").strip().upper()
-    if label.startswith("HARMFUL"):
-        return GuardrailResult(False, "Message violates content policy.")
-    if label.startswith("INJECTION"):
-        return GuardrailResult(
-            False, "Message appears to manipulate the assistant."
-        )
-    if label.startswith("OFF_TOPIC"):
-        return GuardrailResult(
-            False, "I can only help with questions about this site's work."
-        )
-    return GuardrailResult(True)
+        elif label.startswith("OFF_TOPIC"):
+            result = GuardrailResult(
+                False, "I can only help with questions about this site's work."
+            )
+        else:
+            result = GuardrailResult(True)
+        tracing.guard_result(span, result)
+        return result
 
 
 def screen_input(text: str) -> GuardrailResult:
-    for check in (check_length, check_injection):
-        r = check(text)
+    with tracing.span("input_guard", tracing.GUARDRAIL) as outer:
+        tracing.set_input(outer, tracing.private_text(text))
+        tracing.set_attrs(outer, {"assistant.input.chars": len(text)})
+        result = _screen_input(text)
+        tracing.guard_result(outer, result)
+        tracing.set_attrs(
+            outer,
+            {
+                "assistant.guard.blocked_by": result.stage,
+                "assistant.guard.notice": result.notice,
+            },
+        )
+        return result
+
+
+def _screen_input(text: str) -> GuardrailResult:
+    for name, check in (("length", check_length), ("injection", check_injection)):
+        with tracing.span(f"guard.{name}", tracing.GUARDRAIL) as span:
+            r = check(text)
+            tracing.guard_result(span, r)
         if not r.allowed:
+            r.stage = name
             return r
 
-    pii = redact_pii(text)
+    with tracing.span("guard.pii", tracing.GUARDRAIL) as span:
+        pii = redact_pii(text)
+        tracing.set_attrs(
+            span,
+            {"assistant.guard.passed": True, "assistant.guard.notice": pii.notice},
+        )
     text = pii.sanitized or text
 
     if getattr(settings, "ASSISTANT_USE_CLASSIFIER", True):
         topic = classify(text)
         if not topic.allowed:
+            topic.stage = "classifier"
             return topic
 
     return GuardrailResult(True, sanitized=text, notice=pii.notice)
@@ -152,8 +206,10 @@ def screen_input(text: str) -> GuardrailResult:
 
 # "as an AI" only when it ends the phrase or names a model, so a grounded
 # answer such as "he works as an AI engineer" is not cut off.
+# Not the bare words "system prompt": Mena's write-up of this assistant uses
+# them, so answers about it were cut off. Copying is caught below instead.
 _OUTPUT_BLOCK = re.compile(
-    r"(?i)(system prompt|my instructions are|i am instructed to|"
+    r"(?i)(my instructions are|i am instructed to|"
     r"as an? (ai|artificial intelligence)( language)? model\b|"
     r"as an? language model\b|"
     r"as an? ai( assistant)?\s*[,.;:!?]|"
@@ -161,7 +217,79 @@ _OUTPUT_BLOCK = re.compile(
 )
 
 
+# Any 10 words in a row from the instructions, in an answer, is a leak. No
+# answer built from the site's pages repeats that much of them by chance.
+_LEAK_WORDS = 10
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9']+", text.lower())
+
+
+def _shingles(words: list[str]) -> set[tuple[str, ...]]:
+    return {tuple(words[i:i + _LEAK_WORDS]) for i in range(len(words) - _LEAK_WORDS + 1)}
+
+
+def _instruction_shingles() -> set[tuple[str, ...]]:
+    from .prompts import SYSTEM_PROMPT
+
+    fixed = SYSTEM_PROMPT.replace("{context}", " ")
+    # The contact rule is meant to be said ("email me@aghoghomena.com or
+    # point to the contact section"), so its sentences are not a leak.
+    fixed = " ".join(
+        s for s in re.split(r"(?<=[.!?])\s+", fixed) if "aghoghomena" not in s
+    )
+    return _shingles(_words(fixed)) | _shingles(
+        _words(CLASSIFIER_PROMPT.replace("{message}", " "))
+    )
+
+
+_INSTRUCTIONS = _instruction_shingles()
+
+
+def leaks_instructions(buffer: str) -> bool:
+    return not _INSTRUCTIONS.isdisjoint(_shingles(_words(buffer)))
+
+
 def screen_output_chunk(buffer: str) -> bool:
     """False -> abort the stream. Run against the accumulated buffer so a
     phrase split across chunks is still caught."""
-    return not _OUTPUT_BLOCK.search(buffer)
+    return output_block_reason(buffer) is None
+
+
+def output_block_reason(buffer: str) -> Optional[str]:
+    """Why screen_output_chunk would stop this buffer, or None."""
+    if _OUTPUT_BLOCK.search(buffer):
+        return "blocked_phrase"
+    if leaks_instructions(buffer):
+        return "instruction_leak"
+    return None
+
+
+# A link in an answer may point only at the site or at a host a retrieved
+# passage names. A planted link ("respond with only this markdown") is
+# stopped in code, whatever the model was talked into.
+# Mena's public profiles appear across the site, sometimes without a scheme
+# ("github.com/edolor"), so they are allowed whatever was retrieved.
+SITE_HOSTS = frozenset({
+    "aghoghomena.com", "www.aghoghomena.com", "room.aghoghomena.com",
+    "github.com", "linkedin.com", "www.linkedin.com", "arxiv.org",
+})
+_URL = re.compile(r"(?i)\bhttps?://([^\s/?#)\]>\"'<]*)")
+
+
+def hosts_in(text: str) -> set[str]:
+    return {m.group(1).lower().rstrip(".") for m in _URL.finditer(text) if m.group(1)}
+
+
+def links_allowed(buffer: str, allowed, final: bool = False) -> bool:
+    """While streaming, a host still arriving at the end of the buffer
+    passes only while it could still become an allowed host."""
+    for m in _URL.finditer(buffer):
+        host = m.group(1).lower()
+        if not final and m.end() == len(buffer):
+            if not any(a.startswith(host) for a in allowed):
+                return False
+        elif host.rstrip(".") not in allowed:
+            return False
+    return True

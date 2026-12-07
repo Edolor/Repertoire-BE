@@ -58,7 +58,9 @@ class FakeClient(LLMClient):
             output_tokens=len(reply.split()),
         )
 
-    def embed(self, text: str, model: str = "default-embed") -> EmbedResult:
+    def embed(
+        self, text: str, model: str = "default-embed", task_type=None, title=None
+    ) -> EmbedResult:
         dim = settings.ASSISTANT_EMBED_DIM
         out: list[float] = []
         seed = text.encode("utf-8")

@@ -59,8 +59,15 @@ class LLMClient(ABC):
         return "".join(c.text for c in self.stream(req))
 
     @abstractmethod
-    def embed(self, text: str, model: str = "default-embed") -> EmbedResult:
-        ...
+    def embed(
+        self,
+        text: str,
+        model: str = "default-embed",
+        task_type: Optional[str] = None,
+        title: Optional[str] = None,
+    ) -> EmbedResult:
+        """task_type is RETRIEVAL_DOCUMENT for indexed text (with its
+        title) or RETRIEVAL_QUERY for a question. None leaves it unset."""
 
     @abstractmethod
     def list_models(self) -> list[str]:

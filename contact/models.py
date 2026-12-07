@@ -10,6 +10,8 @@ class Contact(models.Model):
     message = models.TextField(blank=False, null=False)
     created = models.DateTimeField(default=timezone.now)
     ip_address = models.CharField(max_length=170, null=True, blank=True)
+    # Set when the owner opens the message in the console; empty means unread.
+    read_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
         return f"{self.name} -- {self.email}"

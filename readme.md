@@ -14,6 +14,7 @@ This repository contains the backend code for my portfolio, built using **Django
 - [API Rate Limiting](#api-rate-limiting)
 - [Static and Media Files](#static-and-media-files)
 - [Deployment](#deployment)
+- [Restoring from a backup](#restoring-from-a-backup)
 - [Contributing](#contributing)
 
 ## Project Overview
@@ -138,6 +139,87 @@ EXTERNAL_HOSTNAME=your-external-hostname
 
 Make sure to replace the placeholder values with your actual credentials and configurations.
 
+### Owner console
+
+The console API under `/command/` answers only requests that carry a valid
+Cloudflare Access token for an active staff user. With either Cloudflare
+value empty it answers 503, so a missing setting fails closed.
+
+```env
+# Cloudflare Zero Trust > Access > Applications > the console app
+CF_ACCESS_TEAM_DOMAIN=yourteam.cloudflareaccess.com
+CF_ACCESS_AUD=the-application-audience-tag
+# Where the console asks the public site to rebuild /about after an edit.
+SITE_REVALIDATE_URL=https://www.aghoghomena.com/api/revalidate
+# The same value as REVALIDATE_SECRET in the site's Vercel settings.
+SITE_REVALIDATE_SECRET=a-long-random-string
+# Local development only: honoured only when DEBUG=true.
+COMMAND_DEV_EMAIL=
+# Dollars per million chat tokens, for the usage page's cost estimate.
+ASSISTANT_PRICE_INPUT_PER_MTOK=0.10
+ASSISTANT_PRICE_OUTPUT_PER_MTOK=0.40
+```
+
+The staff user is the account whose email signs in to Access. Create it
+once with `python manage.py createsuperuser` inside the backend container.
+
+#### Health
+
+`GET /command/health/` answers whether the parts that fail quietly are fine.
+Each check is `ok`, `warning` or `failing` with one plain sentence, and
+`status` is the worst of them:
+
+| Check | Warning | Failing |
+| --- | --- | --- |
+| API and database | slow (1 s or more) or migrations not applied | no answer |
+| Last deploy | no deploy recorded | |
+| Database backup | over 26 hours old, or never ran | over 50 hours old |
+| HTTPS certificates | under 21 days left | under 7 days, invalid, or no answer |
+| Nightly click purge | over 26 hours old, or never ran | |
+| Assistant budget today | 80% of the daily token budget | 100% (the assistant is paused) |
+| Phoenix and Umami | no address set | no answer within 2 seconds, or an error status |
+
+The certificate, Phoenix and Umami checks run side by side, time out after
+2 seconds and are cached for a minute. Nothing in the answer names an
+internal address or carries an error's text.
+
+Two jobs report in when they finish well, with `python manage.py heartbeat
+<name>`: `scripts/dump_to_s3.sh` runs `heartbeat backup` after a successful
+upload (a failure there never fails the backup), and `purge_clicks` records
+itself. `scripts/start_new_container.sh` writes `DEPLOYED_AT` and
+`DEPLOY_REVISION` into `.env` on each deploy.
+
+```env
+HEALTH_CERT_HOSTS=www.aghoghomena.com,api.aghoghomena.com
+HEALTH_PHOENIX_URL=http://phoenix:6006/healthz
+HEALTH_UMAMI_URL=http://umami:3000/api/heartbeat
+```
+
+### Site analytics
+
+Two parts, both shown in the owner console:
+
+- **Umami** (the `umami` service) counts visits, pages, referrers, countries
+  and devices without cookies. The site loads its tracker from
+  `stats.aghoghomena.com`; the dashboard is at `analytics.aghoghomena.com`
+  behind Cloudflare Access (`deploy/nginx/analytics.conf`).
+- **Click heatmap** (the `analytics` app). The site posts anonymous click
+  positions to `POST /analytics/clicks/`: no IP, no visitor id, no text,
+  only the page path, the window width bucket, the click position and the
+  tag clicked. The console draws them over the page. `python manage.py
+  purge_clicks` deletes old clicks; `scripts/install_docker.sh` installs a
+  cron entry that runs it nightly at 03:30.
+
+```env
+UMAMI_APP_SECRET=a-long-random-string
+# Required. The full URL, password percent-encoded if needed:
+# postgresql://<user>:<password>@database:5432/<db name>?schema=umami
+UMAMI_DATABASE_URL=
+ANALYTICS_CLICKS_ENABLED=true
+ANALYTICS_CLICK_RATE=120        # click batches per IP per hour
+ANALYTICS_RETENTION_DAYS=90     # what purge_clicks keeps
+```
+
 ### Site assistant
 
 `POST /assistant/message/` answers questions about the portfolio from site content stored in pgvector, and streams the reply as server-sent events. The Gemini SDK runs in its own container, `llm-gateway`, which the backend reaches over the internal network.
@@ -150,7 +232,45 @@ ASSISTANT_LLM=                   # empty: gateway when a key is set; "fake" for 
 
 Without `GOOGLE_API_KEY` (and without `ASSISTANT_LLM=fake`) the endpoint returns `503 {"error": "assistant_unavailable"}` and the rest of the API is unaffected. Other knobs (models, rate limits, daily token budget, retention) are in `base/settings.py`.
 
-Load site content with `python manage.py ingest_site`, check the configured models with `python manage.py assistant_models`, and remove old conversations with `python manage.py purge_conversations`.
+Each reply's frames are listed at the top of `assistant/views.py`. Before the answer text, a `{"sources": [{"title": "...", "url": "..."}]}` frame lists the pages the answer drew on, in retrieval order: at most four, one per URL, and only `https` links on aghoghomena.com, www.aghoghomena.com or room.aghoghomena.com. The frame is left out when no link qualifies, and refused messages never carry one.
+
+Load site content with `python manage.py ingest_site` (add `--dry-run` to see what would change). It reads three published sources and nothing from the database, so work taken off the site leaves the assistant too:
+
+1. The pages listed in https://aghoghomena.com/sitemap.xml.
+2. The résumé PDF at https://www.aghoghomena.com/AkasukpeAghoghomena-Resume.pdf.
+3. The reading-room cards at https://room.aghoghomena.com/cards.json (`{"version": 1, "cards": [{"url", "title", "text"}]}`). Cards whose URL is not on room.aghoghomena.com are skipped, and any other version stops the run.
+
+Everything is fetched before anything is written. If any source cannot be read, the command changes nothing and exits non-zero. Chunks from sources that no longer produce them are deleted on a full run and listed on a dry run.
+
+Check the configured models with `python manage.py assistant_models`, and remove old conversations with `python manage.py purge_conversations`.
+
+### Assistant tracing
+
+Each chat message can be traced with OpenTelemetry, using the OpenInference conventions that Arize Phoenix reads. One trace holds the request (`assistant.message`, with the conversation id as `session.id` and `assistant.outcome` saying how it ended), the rate limit, each input guard check, the classifier call, the query embedding, retrieval with the documents it found, the model stream with token counts and time to first token, and the output guard with what it blocked and why. The gateway's `/embed`, `/stream` and `/models` spans join the same trace through the `traceparent` header the backend sends.
+
+Tracing is off unless an OTLP endpoint is set. Spans are sent over OTLP/HTTP (protobuf) in the background, one attempt per batch with a 3 second timeout, so a collector that is slow or down never changes a response.
+
+```env
+OTEL_EXPORTER_OTLP_ENDPOINT=http://phoenix:6006   # /v1/traces is added; or set OTEL_EXPORTER_OTLP_TRACES_ENDPOINT to the full URL
+OTEL_EXPORTER_OTLP_HEADERS=                       # e.g. Authorization=Bearer%20<phoenix-api-key>, URL-encoded
+ASSISTANT_TRACE_PROJECT=site-assistant            # Phoenix project; use the same value for the backend and llm-gateway
+ASSISTANT_TRACE_CONTENT=                          # full, redacted or off; empty means full with DEBUG on, redacted otherwise
+ASSISTANT_TRACE_MAX_CHARS=500                     # longest visitor text or answer kept in redacted mode
+ASSISTANT_TRACING=true                            # false turns tracing off even with an endpoint set
+OTEL_SERVICE_NAME=                                # defaults to site-assistant-backend / site-assistant-gateway
+```
+
+`ASSISTANT_TRACE_CONTENT` decides what text leaves the process. `full` exports everything as typed. `redacted` passes visitor messages and model answers through the same PII redaction the guardrails use, caps them, and replaces prompts with their length and a hash. `off` exports no free text, only models, counts, scores, timings and outcomes. Retrieved passages are public site text and are exported in full unless the mode is `off`. The gateway records text only when its own `ASSISTANT_TRACE_CONTENT` is `full`, since it has no redactor.
+
+Phoenix runs as the `phoenix` service in `docker-compose.prod.yml` (pinned image, `phoenix-data` volume, no public port). nginx serves it at `traces.aghoghomena.com` with the block in `deploy/nginx/traces.conf`, behind Cloudflare Access. Its own sign-in is on (`PHOENIX_ENABLE_AUTH`, default true), which needs `PHOENIX_SECRET` (a random string of 32 characters or more) in `.env`; without it the container does not start and traces are dropped. Point both services at it: In `docker-compose.prod.yml` both services read these from `.env`: the backend through `env_file`, the gateway through the variables named under its `environment`:
+
+```env
+OTEL_EXPORTER_OTLP_ENDPOINT=http://phoenix:6006
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<phoenix-api-key>
+ASSISTANT_TRACE_PROJECT=site-assistant
+```
+
+Phoenix takes traces without a key only when its authentication is off. With authentication on, it answers 401 until the header carries an API key created in its settings, and the spans are dropped. Use the HTTP port (6006), not the gRPC one (4317): only the HTTP exporter is installed, which keeps grpcio out of both images.
 
 ## API Rate Limiting
 
@@ -193,6 +313,22 @@ To deploy the backend using AWS or another cloud provider, follow these steps:
 3. Install Docker and Docker Compose.
 4. Set up environment variables and SSL certificates.
 5. Run the application using `docker-compose.prod.yml` as described in [Production Setup](#production-setup).
+
+## Restoring from a backup
+
+`scripts/dump_to_s3.sh` writes a JSON dump of the database to `s3://menaportfolio/database/db_backup.json`, overwriting the same key each time, so that file is always the latest dump. `backup.json` next to it is an older initial snapshot. Either is a backup only: starting the containers runs migrations and never loads them. To restore, load the dump by hand on the server:
+
+```bash
+aws s3 cp s3://menaportfolio/database/db_backup.json /tmp/restore.json
+sudo docker cp /tmp/restore.json app_backend_1:/home/app/web/restore.json
+sudo docker exec -i app_backend_1 python manage.py loaddata restore.json
+sudo docker exec -i app_backend_1 rm restore.json
+rm /tmp/restore.json
+```
+
+Download it outside the app directory so it never ends up in a build, and delete both copies afterwards: the dump holds password hashes and contact emails. `loaddata` overwrites every row that has the same id as one in the dump; rows the dump does not contain are left as they are. The assistant's tables are not in the dump, so run `python manage.py ingest_site` afterwards to bring its documents back.
+
+Rolling back the console's two migrations (`migrate command zero` and `migrate contact 0001`) deletes every message's read flag and the whole console audit log, so take a dump first if you want them back.
 
 ## Contributing
 

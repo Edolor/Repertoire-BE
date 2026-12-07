@@ -2,16 +2,40 @@
 Idempotent RAG ingestion: a CLI with --dry-run and a pre-change
 snapshot.
 
-Sources:
-  1. Prose pages: crawl the published sitemap (https://aghoghomena.com/
-     sitemap.xml) and extract visible text. Keeps this command ignorant
-     of frontend internals; the live site is the source of truth.
-  2. Structured data: about.Experience / about.Honour / project.Project
-     read directly from this project's ORM (no self-HTTP).
+Sources, all read over HTTP from what is published (the live site is the
+source of truth, so work taken off the site leaves the index too):
+  1. Pages: crawl the published sitemap (https://aghoghomena.com/
+     sitemap.xml, whose entries are on www.aghoghomena.com) and extract
+     visible text.
+  2. Résumé: the public PDF, text extracted with pypdf.
+  3. Reading room: the cards at https://room.aghoghomena.com/cards.json,
+     {"version": 1, "cards": [{"url", "title", "text"}]}, one source per
+     card. Cards that point off room.aghoghomena.com are skipped.
+  4. Knowledge notes: assistant/knowledge/*.md in this repo, longer
+     write-ups (research papers in plain words, say) that the site only
+     links to. Each opens with frontmatter giving its title and the page
+     it belongs to:
+         ---
+         title: IFRS Compliance Verification
+         url: https://room.aghoghomena.com/publications/ifrs
+         ---
+     and is split at its "## " headings. The url must be https on
+     aghoghomena.com, www.aghoghomena.com or room.aghoghomena.com, since
+     it is what the sources frame links to; a note without one is skipped.
+
+The database's own Experience / Honour / Project rows are not read: they
+still hold work that was taken off the site.
+
+Everything is fetched before anything is written. If any source cannot
+be read (network error, non-200, bad JSON, a wrong cards version, a PDF
+with no text) or yields nothing at all (an empty sitemap, no usable
+cards), the command changes nothing and exits non-zero, so an outage
+never wipes part of the index.
 
 Idempotency: each chunk's content_hash = sha256(source_url + chunk).
 Unchanged chunks are skipped (no re-embed, no API spend). Chunks whose
-source no longer produces them are deleted. The curation flag
+source no longer produces them, including sources that are gone
+altogether, are deleted; --dry-run lists them instead. The curation flag
 (is_embedded) set in the admin is preserved across re-ingests while the
 chunk's text is unchanged. Editing a page changes its chunks' hashes, so
 the new chunks start included and need curating again.
@@ -20,77 +44,412 @@ the new chunks start included and need curating again.
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import re
 import time
 from html.parser import HTMLParser
-from io import StringIO
+from io import BytesIO, StringIO
+from pathlib import Path
 from urllib.parse import urlparse
 from xml.etree import ElementTree
 
 import requests
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
+from pypdf import PdfReader
 
 from assistant.llm import LLMUnavailable, get_llm_client
 from assistant.models import Document
+from assistant.retrieval import clean_title
 
 SITE = "https://aghoghomena.com"
 SITEMAP = f"{SITE}/sitemap.xml"
 SITE_HOSTS = {"aghoghomena.com", "www.aghoghomena.com"}
-CHUNK_CHARS = 1500
-OVERLAP = 200
+RESUME_URL = "https://www.aghoghomena.com/AkasukpeAghoghomena-Resume.pdf"
+RESUME_TITLE = "Résumé"
+ROOM_HOST = "room.aghoghomena.com"
+CARDS_URL = f"https://{ROOM_HOST}/cards.json"
+CARDS_VERSION = 1
+KNOWLEDGE_DIR = Path(__file__).resolve().parents[2] / "knowledge"
+KNOWLEDGE_HOSTS = SITE_HOSTS | {ROOM_HOST}
+# Chunks stay under CHUNK_CHARS, prefix included, so one passage is about
+# one section. OVERLAP is how much of a long section's previous chunk the
+# next one repeats. A section shorter than MIN_SECTION joins the next.
+CHUNK_CHARS = 1200
+OVERLAP = 150
+MIN_SECTION = 200
 SKIP_PATH = re.compile(r"\.(xml|json|png|jpg|svg|ico|pdf)$", re.I)
+
+# Contact details the assistant may give out. Mena chose: the site's email
+# yes, a phone number never. Scrubbing the text before it is stored means
+# the model never sees the number, so no question can talk it into one.
+PUBLIC_EMAIL = "me@aghoghomena.com"
+PHONE = re.compile(
+    r"(?<![\w+])(?:\+?\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?!\w)"
+)
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def scrub_contact(text: str) -> str:
+    """Phone numbers removed, any email address replaced by the public one."""
+    text = PHONE.sub("", text)
+    return EMAIL.sub(PUBLIC_EMAIL, text)
+
+
+# Names the public résumé mentions but the assistant must not repeat, such
+# as an employer's internal product name. The words live in the server's
+# settings (ASSISTANT_SCRUB_TERMS), never in this public code.
+def _scrub_pattern(terms: list[str]) -> re.Pattern[str] | None:
+    words = [re.escape(t) for t in terms if t]
+    # Lookarounds rather than \b, which never matches next to a term that
+    # starts or ends with punctuation ("Acme Corp.", "C++"). Case is ignored
+    # so an all-caps heading in the résumé is caught too.
+    pattern = r"(?<!\w)(?:" + "|".join(words) + r")(?!\w)"
+    return re.compile(pattern, re.IGNORECASE) if words else None
+
+
+def scrub(text: str) -> str:
+    """Everything every source goes through before it is chunked."""
+    text = scrub_contact(text)
+    pattern = _scrub_pattern(settings.ASSISTANT_SCRUB_TERMS)
+    return pattern.sub(settings.ASSISTANT_SCRUB_REPLACEMENT, text) if pattern else text
+
+
+# The home page, the About page and the reference cards are about Mena and
+# call Mena "he". Mena asked to be named instead, and the model copies what
+# it reads, so in these sources (and only these: other posts tell other
+# people's stories) the pronouns become the name before indexing. Visitors
+# who open a source still see the original wording.
+_ABOUT_MENA_PATHS = {"", "/", "/about", "/about/"}
+_PRONOUN = re.compile(r"\b(he's|he|him|himself|his)\b", re.IGNORECASE)
+_PRONOUN_NAME = {"he's": "Mena's", "he": "Mena", "him": "Mena", "himself": "Mena", "his": "Mena's"}
+
+
+def is_about_mena(url: str) -> bool:
+    parts = urlparse(url)
+    host = parts.netloc.lower()
+    if host == ROOM_HOST:
+        return parts.path.startswith("/references/")
+    return host in {"aghoghomena.com", "www.aghoghomena.com"} and parts.path in _ABOUT_MENA_PATHS
+
+
+def name_for_pronouns(text: str) -> str:
+    return _PRONOUN.sub(lambda m: _PRONOUN_NAME[m.group(0).lower().replace("\u2019", "'")], text)
+
+
+# Elements whose text is never content: controls and code. Their whole
+# subtree is dropped, along with anything marked aria-hidden.
+_NOT_TEXT = {
+    "nav", "button", "form", "dialog", "select", "script", "style",
+    "noscript", "svg", "template",
+}
+# Site chrome when it sits outside <main>. Inside <main> a <header> is the
+# article's own title block and an <aside> is a callout, so both stay.
+_CHROME = {"header", "footer", "aside"}
+# Elements with no end tag. They never open a subtree, so they never go
+# on the stack.
+_VOID = {
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+    "meta", "param", "source", "track", "wbr",
+}
+
+
+_HEADINGS = {"h1": 1, "h2": 2, "h3": 3}
 
 
 class _Text(HTMLParser):
-    _SKIP = {"script", "style", "noscript", "svg"}
+    """Visible text of a page as a list of events, headings marked.
+
+    Every page on the site wraps its content in <main>, and everything
+    around it (the header, the menu, the footer with its suggested
+    questions) repeats on every page. Each event records whether it came
+    from inside <main>, so only that part is indexed. A page with no
+    <main> falls back to the body.
+    """
 
     def __init__(self):
-        super().__init__()
-        self.out = StringIO()
-        self._skip = 0
+        super().__init__(convert_charrefs=True)
+        self.saw_main = False
+        # [level, text, in_main]: level 0 is body text, 1 to 3 a heading.
+        self.events: list[list] = []
+        # Open elements as (tag, drops_its_subtree, is_main).
+        self._stack: list[tuple[str, bool, bool]] = []
+
+    def _skipping(self) -> bool:
+        return any(skip for _, skip, _ in self._stack)
+
+    def _in_main(self) -> bool:
+        return any(is_main for _, _, is_main in self._stack)
+
+    def _in_heading(self) -> bool:
+        return any(tag in _HEADINGS for tag, _, _ in self._stack)
 
     def handle_starttag(self, tag, attrs):
-        if tag in self._SKIP:
-            self._skip += 1
+        if tag in _VOID:
+            return
+        a = dict(attrs)
+        skip = (
+            tag in _NOT_TEXT
+            or (tag in _CHROME and not self._in_main())
+            or (a.get("aria-hidden") or "").lower() == "true"
+            or "hidden" in a
+        )
+        is_main = tag == "main"
+        if is_main:
+            self.saw_main = True
+        if tag in _HEADINGS and not skip and not self._skipping():
+            self.events.append([_HEADINGS[tag], "", is_main or self._in_main()])
+        self._stack.append((tag, skip, is_main))
+
+    def handle_startendtag(self, tag, attrs):
+        pass
 
     def handle_endtag(self, tag):
-        if tag in self._SKIP and self._skip:
-            self._skip -= 1
+        # Close back to the matching element. Browsers forgive a missing
+        # </p> or </li>, so the parser has to as well.
+        for i in range(len(self._stack) - 1, -1, -1):
+            if self._stack[i][0] == tag:
+                del self._stack[i:]
+                return
 
     def handle_data(self, data):
-        if not self._skip and data.strip():
-            self.out.write(data.strip() + " ")
+        if not data.strip() or self._skipping():
+            return
+        if self._in_heading() and self.events and self.events[-1][0]:
+            self.events[-1][1] += data.strip() + " "
+        else:
+            self.events.append([0, data.strip() + " ", self._in_main()])
 
 
-def html_to_text(html: str) -> str:
+# Cloudflare rewrites email addresses in the served HTML to this
+# placeholder (a script puts them back in a browser). The only address on
+# the site is the public one.
+CF_EMAIL = "[email\xa0protected]"
+CF_EMAIL_PLAIN = "[email protected]"
+
+
+def _clean(text: str) -> str:
+    text = text.replace(CF_EMAIL, PUBLIC_EMAIL).replace(CF_EMAIL_PLAIN, PUBLIC_EMAIL)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def html_to_sections(html: str) -> list[tuple[list[str], str]]:
+    """The page as (heading path, text) pairs, in reading order.
+
+    The path holds the h2 and h3 above the text, outermost first. Text
+    before the first h2 has an empty path.
+    """
     p = _Text()
     try:
         p.feed(html)
+        p.close()
     except Exception:
-        return ""
-    return re.sub(r"\s+", " ", p.out.getvalue()).strip()
-
-
-def chunk_text(text: str) -> list[str]:
-    text = text.strip()
-    if not text:
         return []
-    if len(text) <= CHUNK_CHARS:
-        return [text]
-    out, start = [], 0
-    while start < len(text):
-        end = start + CHUNK_CHARS
-        out.append(text[start:end].strip())
-        start = end - OVERLAP
-    return [c for c in out if c]
+    events = [e for e in p.events if e[2]] if p.saw_main else p.events
+    sections: list[tuple[list[str], str]] = []
+    path: list[str] = []
+    buf: list[str] = []
+
+    def flush():
+        text = _clean("".join(buf))
+        if text:
+            sections.append((list(path), text))
+        buf.clear()
+
+    for level, text, _ in events:
+        if not level:
+            buf.append(text)
+            continue
+        flush()
+        heading = _clean(text).rstrip("#").strip()
+        if not heading:
+            continue
+        if level == 1:
+            # The h1 is the page's title in other words. It starts the
+            # page's text rather than the path, so the path holds the
+            # section headings (h2, then h3) that give a passage context.
+            path.clear()
+            buf.append(heading + " ")
+        else:
+            path[level - 2:] = []
+            path.extend([""] * (level - 2 - len(path)))
+            path.append(heading)
+    flush()
+    return [([h for h in hp if h], t) for hp, t in sections]
+
+
+def html_to_text(html: str) -> str:
+    parts = []
+    last: list[str] = []
+    for path, text in html_to_sections(html):
+        parts.extend(h for h in path if h not in last)
+        parts.append(text)
+        last = path
+    return " ".join(parts)
+
+
+# A line of the résumé that is all capitals ("EXPERIENCE", "SKILLS") is a
+# section heading.
+_CAPS_HEADING = re.compile(r"^[A-Z][A-Z &/,-]{3,40}$")
+
+
+def text_to_sections(text: str) -> list[tuple[list[str], str]]:
+    """Plain text with all-caps heading lines, as (path, text) pairs."""
+    sections: list[tuple[list[str], str]] = []
+    path: list[str] = []
+    buf: list[str] = []
+    for line in text.splitlines():
+        if _CAPS_HEADING.match(line.strip()):
+            if buf:
+                sections.append((path, " ".join(buf)))
+            path, buf = [line.strip().capitalize()], []
+        else:
+            buf.append(line)
+    if buf:
+        sections.append((path, " ".join(buf)))
+    out = []
+    for path, body in sections:
+        body = re.sub(r"\s+", " ", body).strip()
+        if body:
+            out.append((path, body))
+    return out
+
+
+def _pieces(text: str, size: int) -> list[str]:
+    """Sentences (or bullet points) of `text`, none longer than `size`.
+    A sentence that is too long is cut at a space."""
+    pieces: list[str] = []
+    for s in re.split(r"(?<=[.!?])\s+|\s+(?=\u2022 )", text):
+        while len(s) > size:
+            cut = s.rfind(" ", 0, size)
+            cut = cut if cut > size // 2 else size
+            pieces.append(s[:cut].strip())
+            s = s[cut:].strip()
+        if s.strip():
+            pieces.append(s.strip())
+    return pieces
+
+
+def _common(paths: list[list[str]]) -> list[str]:
+    out: list[str] = []
+    for level in zip(*paths):
+        if len(set(level)) > 1:
+            break
+        out.append(level[0])
+    return out
+
+
+def _fold_short(sections):
+    """Joins runs of short sections (a card title and its one-line
+    summary, say) until each group is long enough to stand alone. Only
+    sections under the same top-level heading are joined, and a group
+    keeps only the headings its members share; the rest go into the text,
+    so a passage never sits under a heading it does not belong to."""
+    groups: list[list[tuple[list[str], str]]] = []
+    current: list[tuple[list[str], str]] = []
+    top = None
+
+    def close():
+        if not current:
+            return
+        if groups and (groups[-1][0][0][:1] or [""]) == [top] and sum(
+            len(t) for _, t in current
+        ) < MIN_SECTION:
+            groups[-1].extend(current)
+        else:
+            groups.append(list(current))
+        current.clear()
+
+    for sec in sections:
+        sec_top = sec[0][0] if sec[0] else ""
+        if sec_top != top:
+            close()
+            top = sec_top
+        current.append(sec)
+        if sum(len(t) for _, t in current) >= MIN_SECTION:
+            groups.append(list(current))
+            current.clear()
+    close()
+
+    folded = []
+    for group in groups:
+        path = _common([p for p, _ in group])
+        parts = []
+        for p, t in group:
+            extra = " > ".join(p[len(path):])
+            if extra and extra[-1] not in ".!?:":
+                extra += "."
+            parts.append(f"{extra} {t}" if extra else t)
+        folded.append((path, " ".join(parts)))
+    return folded
+
+
+def chunk_sections(
+    title: str, sections: list[tuple[list[str], str]]
+) -> list[str]:
+    """Chunks under CHUNK_CHARS, each starting with "Title > Heading".
+
+    Long sections are split between sentences, and each piece after the
+    first repeats the last sentence of the one before it when that fits
+    in OVERLAP.
+    """
+    chunks: list[str] = []
+    for path, text in _fold_short(sections):
+        prefix = " > ".join(([title] if title else []) + [h for h in path if h != title])
+        room = CHUNK_CHARS - len(prefix) - 1
+        body: list[str] = []
+        for piece in _pieces(text, room - OVERLAP):
+            if body and len(" ".join(body + [piece])) > room:
+                chunks.append("\n".join(filter(None, [prefix, " ".join(body)])))
+                tail = body[-1:] if len(body[-1]) <= OVERLAP else []
+                body = tail
+            body.append(piece)
+        if body:
+            chunks.append("\n".join(filter(None, [prefix, " ".join(body)])))
+    return chunks
 
 
 def _hash(source_url: str, chunk: str) -> str:
     return hashlib.sha256(
         (source_url + "\x1f" + chunk).encode("utf-8")
     ).hexdigest()
+
+
+_FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.S)
+
+
+def parse_note(text: str) -> tuple[dict, list[tuple[list[str], str]]]:
+    """Frontmatter fields and the body as (path, text) sections, split at
+    "## " headings."""
+    meta: dict[str, str] = {}
+    m = _FRONTMATTER.match(text)
+    if m:
+        for line in m.group(1).splitlines():
+            key, sep, value = line.partition(":")
+            if sep:
+                meta[key.strip().lower()] = value.strip().strip("\"'")
+        text = text[m.end():]
+    sections: list[tuple[list[str], str]] = []
+    path: list[str] = []
+    buf: list[str] = []
+    for line in text.splitlines():
+        if line.startswith("## "):
+            if "".join(buf).strip():
+                sections.append((path, " ".join(buf)))
+            path, buf = [line[3:].strip()], []
+        elif not line.startswith("# "):
+            buf.append(line)
+    if "".join(buf).strip():
+        sections.append((path, " ".join(buf)))
+    return meta, [(p, re.sub(r"\s+", " ", t).strip()) for p, t in sections]
+
+
+def _embed_document(client, title: str, chunk: str) -> list[float]:
+    return client.embed(
+        chunk, task_type="RETRIEVAL_DOCUMENT", title=title or None
+    ).vector
 
 
 class Command(BaseCommand):
@@ -104,13 +463,21 @@ class Command(BaseCommand):
 
     # ---- source collection ------------------------------------------------
 
+    def _fail(self, msg: str):
+        self.stderr.write(msg)
+        self.failures.append(msg)
+
+    def _get(self, url: str) -> requests.Response:
+        r = requests.get(url, timeout=20)
+        if r.status_code != 200:
+            raise OSError(f"HTTP {r.status_code}")
+        return r
+
     def _sitemap_urls(self) -> list[str]:
         try:
-            r = requests.get(SITEMAP, timeout=20)
-            r.raise_for_status()
+            r = self._get(SITEMAP)
         except Exception as exc:
-            self.stderr.write(f"sitemap fetch failed: {exc}")
-            self.fetch_failed = True
+            self._fail(f"sitemap fetch failed: {exc}")
             return []
         urls = []
         try:
@@ -124,15 +491,14 @@ class Command(BaseCommand):
                     elif parts.path.lower().endswith(".xml"):
                         # A nested sitemap is not read, so its pages are
                         # unseen rather than gone.
-                        self.stderr.write(f"  skip nested sitemap {u}")
-                        self.fetch_failed = True
+                        self._fail(f"nested sitemap not read: {u}")
                     elif not SKIP_PATH.search(parts.path):
                         urls.append(u)
         except ElementTree.ParseError as exc:
-            self.stderr.write(f"sitemap parse failed: {exc}")
-            self.fetch_failed = True
+            self._fail(f"sitemap parse failed: {exc}")
+            return []
         if not urls:
-            self.fetch_failed = True
+            self._fail("sitemap listed no pages")
         return sorted(set(urls))
 
     def _page_records(self, limit: int):
@@ -141,49 +507,107 @@ class Command(BaseCommand):
             urls = urls[:limit]
         for u in urls:
             try:
-                r = requests.get(u, timeout=20)
-                r.raise_for_status()
+                r = self._get(u)
             except Exception as exc:
-                self.stderr.write(f"  skip {u}: {exc}")
-                self.fetch_failed = True
+                self._fail(f"page fetch failed: {u}: {exc}")
                 continue
-            text = html_to_text(r.text)
             title = ""
             m = re.search(r"<title>(.*?)</title>", r.text, re.I | re.S)
             if m:
-                title = re.sub(r"\s+", " ", m.group(1)).strip()
-            for c in chunk_text(text):
+                title = clean_title(html.unescape(m.group(1)))
+            sections = [
+                (path, scrub(text)) for path, text in html_to_sections(r.text)
+            ]
+            if is_about_mena(u):
+                sections = [(path, name_for_pronouns(text)) for path, text in sections]
+            for c in chunk_sections(title, sections):
                 yield u, title, c
             time.sleep(0.2)  # be polite to the site
 
-    def _orm_records(self):
-        from about.models import Experience, Honour
-        from project.models import Project
+    def _resume_records(self):
+        try:
+            r = self._get(RESUME_URL)
+            pages = PdfReader(BytesIO(r.content)).pages
+            text = "\n".join(page.extract_text() or "" for page in pages)
+        except Exception as exc:
+            self._fail(f"resume could not be read: {exc}")
+            return
+        sections = text_to_sections(scrub(text))
+        if not sections:
+            self._fail("resume has no extractable text")
+            return
+        for c in chunk_sections(RESUME_TITLE, sections):
+            yield RESUME_URL, RESUME_TITLE, c
 
-        for e in Experience.objects.all():
-            url = f"{SITE}/about#experience-{e.pk}"
-            txt = (
-                f"{e.get_type_display()}: {e.institution} ({e.location}). "
-                f"{e.about}. {e.start_date} to {e.end_date or 'present'}."
+    def _card_records(self):
+        try:
+            data = self._get(CARDS_URL).json()
+        except Exception as exc:
+            self._fail(f"cards fetch failed: {exc}")
+            return
+        if not isinstance(data, dict) or data.get("version") != CARDS_VERSION:
+            got = data.get("version") if isinstance(data, dict) else None
+            self._fail(
+                f"cards.json version {got!r} is not {CARDS_VERSION}; "
+                "update ingest_site before ingesting it"
             )
-            yield url, f"{e.institution} - {e.about}", txt
+            return
+        cards = data.get("cards")
+        if not isinstance(cards, list):
+            self._fail("cards.json has no cards list")
+            return
+        found = 0
+        for card in cards:
+            if not isinstance(card, dict):
+                self.stderr.write("  skip card that is not an object")
+                continue
+            url = card.get("url")
+            url = url.strip() if isinstance(url, str) else ""
+            parts = urlparse(url)
+            # Only cards that live in the reading room. The netloc must be
+            # the host itself, with no port or user info.
+            if parts.scheme != "https" or parts.netloc.lower() != ROOM_HOST:
+                self.stderr.write(f"  skip card off {ROOM_HOST}: {url!r}")
+                continue
+            text = card.get("text")
+            if not isinstance(text, str):
+                text = ""
+            text = re.sub(r"\s+", " ", scrub(text)).strip()
+            if is_about_mena(url):
+                text = name_for_pronouns(text)
+            if not text:
+                self.stderr.write(f"  skip empty card {url}")
+                continue
+            title = card.get("title")
+            title = title.strip() if isinstance(title, str) else ""
+            found += 1
+            # Most cards open with their own title; no need to say it twice.
+            head = "" if text.startswith(title) else title
+            for c in chunk_sections(head, [([], text)]):
+                yield url, title, c
+        if not found:
+            self._fail("cards.json had no usable cards")
 
-        for h in Honour.objects.all():
-            url = f"{SITE}/about#honour-{h.pk}"
-            txt = (
-                f"{h.get_type_display()}: {h.title}. {h.about}. "
-                f"{h.sub_about}. Issued {h.issue_date}."
-            )
-            yield url, h.title, txt
-
-        for p in Project.objects.all():
-            url = p.live_url or f"{SITE}/work"
-            txt = (
-                f"Project: {p.title}. {p.description} "
-                f"Domain: {p.get_domain_display()}. Role: {p.get_role_display()}."
-            )
-            for c in chunk_text(txt):
-                yield url, p.title, c
+    def _knowledge_records(self):
+        if not KNOWLEDGE_DIR.is_dir():
+            return
+        for path in sorted(KNOWLEDGE_DIR.glob("*.md")):
+            try:
+                meta, sections = parse_note(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError) as exc:
+                self._fail(f"knowledge note {path.name} could not be read: {exc}")
+                continue
+            url = meta.get("url", "")
+            parts = urlparse(url)
+            # Same rule as the sources frame: the whole netloc must be one
+            # of the site's hosts, no port and no user info.
+            if parts.scheme != "https" or parts.netloc.lower() not in KNOWLEDGE_HOSTS:
+                self.stderr.write(f"  skip knowledge note {path.name}: url {url!r}")
+                continue
+            title = meta.get("title", "")
+            sections = [(p, scrub(t)) for p, t in sections]
+            for c in chunk_sections(title, sections):
+                yield url, title, c
 
     # ---- main -------------------------------------------------------------
 
@@ -206,9 +630,16 @@ class Command(BaseCommand):
         except LLMUnavailable as exc:
             raise CommandError(str(exc)) from exc
 
-        self.fetch_failed = False
+        self.failures: list[str] = []
         records = list(self._page_records(opts["limit"]))
-        records += list(self._orm_records())
+        records += list(self._resume_records())
+        records += list(self._card_records())
+        records += list(self._knowledge_records())
+        if self.failures:
+            raise CommandError(
+                f"{len(self.failures)} source(s) could not be read, so "
+                "nothing was changed: " + "; ".join(self.failures)
+            )
         self.stdout.write(f"collected {len(records)} chunk(s)")
 
         seen: set[str] = set()
@@ -221,14 +652,14 @@ class Command(BaseCommand):
             if existing:
                 skipped += 1
                 if existing.embedding is None and not dry:
-                    existing.embedding = client.embed(chunk).vector
+                    existing.embedding = _embed_document(client, title, chunk)
                     existing.save(update_fields=["embedding"])
                     embedded += 1
                 continue
             created += 1
             if dry:
                 continue
-            vec = client.embed(chunk).vector
+            vec = _embed_document(client, title, chunk)
             Document.objects.create(
                 source_url=source_url[:500],
                 title=title[:300],
@@ -240,15 +671,22 @@ class Command(BaseCommand):
 
         stale = Document.objects.exclude(content_hash__in=seen)
         stale_n = stale.count()
-        # A page that could not be fetched is not a page that was removed.
-        # Keep its chunks until a run that reads every page.
-        if self.fetch_failed or opts["limit"]:
+        # A capped run did not read every page, so what it did not see is
+        # unseen, not gone.
+        if opts["limit"]:
             self.stderr.write(
                 f"kept {stale_n} unseen chunk(s): not every page was read"
             )
             stale_n = 0
-        elif not dry:
-            stale.delete()
+        else:
+            counts: dict[str, int] = {}
+            for url in stale.values_list("source_url", flat=True):
+                counts[url] = counts.get(url, 0) + 1
+            for url, n in sorted(counts.items()):
+                verb = "would delete" if dry else "delete"
+                self.stdout.write(f"  {verb} {n} chunk(s) from {url}")
+            if not dry:
+                stale.delete()
 
         self.stdout.write(
             self.style.SUCCESS(

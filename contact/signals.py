@@ -11,8 +11,8 @@ logger = logging.getLogger(__name__)
 
 @receiver(post_save, sender=Contact)
 def send_response(sender, instance, created, raw=False, **kwargs):
-    # raw is set while loaddata restores a backup (every production start
-    # does). Those are old messages and must not be mailed again.
+    # raw is set while loaddata restores a backup by hand. Those are old
+    # messages and must not be mailed again.
     if not created or raw:
         return
     # The message is already saved, so a mail failure must not turn the

@@ -11,6 +11,7 @@ gunicorn worker.
 from __future__ import annotations
 
 import time
+from datetime import date, datetime, timezone
 
 from django.conf import settings
 from django.core.cache import caches
@@ -49,13 +50,22 @@ def check(request) -> tuple[bool, int]:
 # ---- daily token budget kill-switch -------------------------------------
 
 _BUDGET_KEY = "asst:budget:{day}"
+_EPOCH = date(1970, 1, 1)
+
+
+def _day_number(day=None) -> int:
+    """Days since 1970-01-01 (UTC): today, or the given date."""
+    if day is None:
+        return int(time.time()) // 86400
+    return (day - _EPOCH).days
+
+
+def spent_on(day=None) -> int:
+    return caches["assistant_budget"].get(_BUDGET_KEY.format(day=_day_number(day)), 0)
 
 
 def budget_exceeded() -> bool:
-    cache = caches["assistant_budget"]
-    day = int(time.time()) // 86400
-    spent = cache.get(_BUDGET_KEY.format(day=day), 0)
-    return spent >= settings.ASSISTANT_DAILY_TOKEN_BUDGET
+    return spent_on() >= settings.ASSISTANT_DAILY_TOKEN_BUDGET
 
 
 def add_spend(tokens: int) -> None:
@@ -65,3 +75,25 @@ def add_spend(tokens: int) -> None:
     day = int(time.time()) // 86400
     key = _BUDGET_KEY.format(day=day)
     cache.set(key, cache.get(key, 0) + tokens, timeout=86400)
+
+
+# ---- rate-limit hits per day, for the console's usage page ---------------
+
+_LIMITED_KEY = "asst:limited:{day}"
+# Kept a month. Lives in the budget cache, which holds a few keys a day, so
+# the per-IP counters in the "assistant" cache never crowd it out.
+_LIMITED_KEEP = 31 * 86400
+
+
+def note_rate_limited() -> None:
+    cache = caches["assistant_budget"]
+    key = _LIMITED_KEY.format(day=_day_number())
+    cache.set(key, cache.get(key, 0) + 1, timeout=_LIMITED_KEEP)
+
+
+def rate_limited_on(day):
+    """Hits on that UTC date, 0 for a day with none, None once the count is
+    older than the cache keeps."""
+    if (datetime.now(timezone.utc).date() - day).days * 86400 >= _LIMITED_KEEP:
+        return None
+    return caches["assistant_budget"].get(_LIMITED_KEY.format(day=_day_number(day)), 0)

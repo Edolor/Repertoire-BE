@@ -48,6 +48,8 @@ INSTALLED_APPS = [
     'project.apps.ProjectConfig',
     'about.apps.AboutConfig',
     'assistant.apps.AssistantConfig',
+    'command.apps.CommandConfig',
+    'analytics.apps.AnalyticsConfig',
     'gdstorage',
 ]
 
@@ -255,10 +257,65 @@ ASSISTANT_MAX_OUTPUT_TOKENS = int(
     os.getenv("ASSISTANT_MAX_OUTPUT_TOKENS", "1024")
 )
 ASSISTANT_HISTORY_TURNS = int(os.getenv("ASSISTANT_HISTORY_TURNS", "10"))
-ASSISTANT_RETRIEVAL_K = int(os.getenv("ASSISTANT_RETRIEVAL_K", "4"))
+# Passages sent to the model, and the most of them from any one page.
+ASSISTANT_RETRIEVAL_K = int(os.getenv("ASSISTANT_RETRIEVAL_K", "8"))
+ASSISTANT_RETRIEVAL_PER_SOURCE = int(
+    os.getenv("ASSISTANT_RETRIEVAL_PER_SOURCE", "3")
+)
 ASSISTANT_RETENTION_DAYS = int(os.getenv("ASSISTANT_RETENTION_DAYS", "90"))
 ASSISTANT_RATE_BURST = os.getenv("ASSISTANT_RATE_BURST", "15/min")
 ASSISTANT_RATE_DAILY = os.getenv("ASSISTANT_RATE_DAILY", "200/day")
 ASSISTANT_DAILY_TOKEN_BUDGET = int(
     os.getenv("ASSISTANT_DAILY_TOKEN_BUDGET", "3000000")
 )
+# Dollars per million chat tokens, for the console's cost estimate only.
+# Defaults: Gemini 2.5 Flash-Lite list prices for text.
+# Words the assistant's index replaces before chunking, comma separated (an
+# employer's internal names). Set on the server only; empty means none.
+ASSISTANT_SCRUB_TERMS = [t.strip() for t in os.getenv("ASSISTANT_SCRUB_TERMS", "").split(",") if t.strip()]
+ASSISTANT_SCRUB_REPLACEMENT = os.getenv("ASSISTANT_SCRUB_REPLACEMENT", "the agentic desktop app")
+ASSISTANT_PRICE_INPUT_PER_MTOK = float(os.getenv("ASSISTANT_PRICE_INPUT_PER_MTOK", "0.10"))
+ASSISTANT_PRICE_OUTPUT_PER_MTOK = float(os.getenv("ASSISTANT_PRICE_OUTPUT_PER_MTOK", "0.40"))
+
+# Tracing (assistant/tracing.py). Spans go out over OTLP/HTTP only when
+# OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is set;
+# ASSISTANT_TRACING=false turns them off even then.
+ASSISTANT_TRACING = os.getenv("ASSISTANT_TRACING", "true") == "true"
+# full, redacted or off. Empty means full with DEBUG on, redacted otherwise.
+ASSISTANT_TRACE_CONTENT = os.getenv("ASSISTANT_TRACE_CONTENT", "")
+# Longest visitor text or answer a redacted span keeps.
+ASSISTANT_TRACE_MAX_CHARS = int(os.getenv("ASSISTANT_TRACE_MAX_CHARS", "500"))
+# Phoenix project the spans land in. The gateway reads the same variable.
+ASSISTANT_TRACE_PROJECT = os.getenv("ASSISTANT_TRACE_PROJECT", "site-assistant")
+
+# Owner console (command/). Cloudflare Access signs every request; these
+# say which team and application the token must come from. With either
+# left empty the console answers 503 instead of opening up.
+CF_ACCESS_TEAM_DOMAIN = os.getenv("CF_ACCESS_TEAM_DOMAIN", "")
+CF_ACCESS_AUD = os.getenv("CF_ACCESS_AUD", "")
+# Local development without Cloudflare: act as this account. Ignored unless
+# DEBUG is on.
+COMMAND_DEV_EMAIL = os.getenv("COMMAND_DEV_EMAIL", "")
+# Where the console asks the public site to rebuild a page after an edit.
+SITE_REVALIDATE_URL = os.getenv("SITE_REVALIDATE_URL", "")
+SITE_REVALIDATE_SECRET = os.getenv("SITE_REVALIDATE_SECRET", "")
+
+# Click heatmap (analytics/). Anonymous clicks from the public site.
+ANALYTICS_CLICKS_ENABLED = os.getenv("ANALYTICS_CLICKS_ENABLED", "true") == "true"
+ANALYTICS_CLICK_RATE = int(os.getenv("ANALYTICS_CLICK_RATE", "120"))  # batches per IP per hour
+ANALYTICS_RETENTION_DAYS = int(os.getenv("ANALYTICS_RETENTION_DAYS", "90"))
+
+# Health page (command/health.py). The public hostnames whose HTTPS
+# certificates are checked, and the internal addresses of the Phoenix and
+# Umami services (docker-compose service names). These addresses never
+# appear in the page; it only says whether each one answered.
+HEALTH_CERT_HOSTS = [
+    h.strip()
+    for h in os.getenv("HEALTH_CERT_HOSTS", "www.aghoghomena.com,api.aghoghomena.com").split(",")
+    if h.strip()
+]
+HEALTH_PHOENIX_URL = os.getenv("HEALTH_PHOENIX_URL", "http://phoenix:6006/healthz")
+HEALTH_UMAMI_URL = os.getenv("HEALTH_UMAMI_URL", "http://umami:3000/api/heartbeat")
+# Written into .env by scripts/start_new_container.sh on every deploy.
+DEPLOYED_AT = os.getenv("DEPLOYED_AT", "")
+DEPLOY_REVISION = os.getenv("DEPLOY_REVISION", "")

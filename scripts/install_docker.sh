@@ -63,3 +63,14 @@ CRON_JOB="0 */20 * * * $SCRIPT_PATH >> $LOG_FILE 2>&1"
     (crontab -l ; echo "$CRON_JOB") | crontab -
     echo "Cron job has been added successfully!"
 )
+
+# Delete heatmap clicks past ANALYTICS_RETENTION_DAYS every night. The
+# command records a heartbeat, so the Health page shows when it last ran.
+PURGE_LOG="$BASE_PATH/scripts/purge_clicks.log"
+PURGE_JOB="30 3 * * * docker exec app_backend_1 python manage.py purge_clicks >> $PURGE_LOG 2>&1"
+
+(crontab -l | grep -q "manage.py purge_clicks") && echo "Click purge job already exists." || (
+    echo "Setting up the nightly click purge..."
+    (crontab -l ; echo "$PURGE_JOB") | crontab -
+    echo "Click purge job has been added."
+)
