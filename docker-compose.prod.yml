@@ -85,7 +85,8 @@ services:
       - phoenix-data:/mnt/data
     networks:
       - server-side
-    restart: unless-stopped
+    # Bounded, so a bad setting cannot loop forever and starve the API.
+    restart: on-failure:5
 
   # Umami web analytics. Its tables live in their own "umami" schema in the
   # site database (created on first start). Internal only: nginx serves the
@@ -108,7 +109,8 @@ services:
       - server-side
     depends_on:
       - database
-    restart: unless-stopped
+    # Bounded, so a bad setting cannot loop forever and starve the API.
+    restart: on-failure:5
 
   database:
     # postgres:17 plus the vector extension the assistant needs. Same major
