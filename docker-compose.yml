@@ -3,7 +3,8 @@ version: "3.8"
 services:
   backend:
     build: .
-    # createcachetable makes the assistant's rate-limit and budget table.
+    # createcachetable makes the assistant's rate-limit and budget tables
+    # and the banner link table.
     command: >
       sh -c "
       python manage.py migrate &&

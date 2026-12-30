@@ -192,6 +192,13 @@ CACHES = {
         'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
         'LOCATION': 'assistant_budget_table',
     },
+    # Google Drive links of the About banners (about/banners.py). Kept in a
+    # table with no expiry, so a redeploy does not look them all up again.
+    'banner_urls': {
+        'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+        'LOCATION': 'banner_url_table',
+        'TIMEOUT': None,
+    },
 }
 
 LOGGING = {

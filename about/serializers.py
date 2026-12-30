@@ -14,7 +14,9 @@ class ExperienceSerializer(serializers.ModelSerializer):
 
 
 class HonourSerializer(serializers.ModelSerializer):
+    """Needs "banner_urls" in its context: see about.banners."""
     type = serializers.CharField(source="get_type_display")
+    banner = serializers.SerializerMethodField()
 
     class Meta:
         model = Honour
@@ -23,3 +25,6 @@ class HonourSerializer(serializers.ModelSerializer):
             "banner", "issue_date", "certification_no",
             "type"
         ]
+
+    def get_banner(self, honour):
+        return self.context["banner_urls"].get(honour.banner.name)
