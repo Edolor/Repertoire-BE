@@ -1,3 +1,5 @@
+from unittest import mock
+
 from django.core import mail
 from django.core.cache import cache
 from rest_framework.test import APITestCase
@@ -70,9 +72,11 @@ class ContactTestCase(APITestCase):
         self.assertEqual(Contact.objects.get().ip_address, "203.0.113.7")
 
     def test_sends_reply_and_notification(self):
-        self.client.post(reverse("contact:create"), self.data)
-        self.assertEqual(len(mail.outbox), 2)
-        self.assertEqual(mail.outbox[0].to, [self.data["email"]])
+        with mock.patch.dict("os.environ", {"PERSONAL_EMAIL": "owner@example.com"}):
+            self.client.post(reverse("contact:create"), self.data)
+        self.assertEqual(
+            [m.to for m in mail.outbox], [[self.data["email"]], ["owner@example.com"]]
+        )
 
     def test_rejects_links_and_line_breaks_in_name(self):
         for name in ["Win money at http://spam.example", "visit spam.xyz now",
@@ -122,7 +126,6 @@ class ContactTestCase(APITestCase):
         self.assertEqual(Contact.objects.get().ip_address, "127.0.0.1")
 
     def test_refused_reply_still_notifies_owner(self):
-        from unittest import mock
         from contact import mail as contact_mail
         with mock.patch.object(contact_mail, "send_mail", side_effect=[Exception("refused"), 1]) as send:
             with self.assertLogs("contact.signals", level="ERROR"):

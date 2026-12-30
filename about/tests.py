@@ -49,10 +49,28 @@ class AboutDataTestCase(APITestCase):
         self.assertEqual(len(body["education"]), 1)
 
     def test_json_only_in_production(self):
-        for accept in ["text/html", "text/html,application/xhtml+xml,*/*;q=0.8", "application/json"]:
-            response = self.client.get(reverse("about:list"), HTTP_ACCEPT=accept)
-            self.assertEqual(response.status_code, 200, accept)
-            self.assertEqual(response["Content-Type"], "application/json", accept)
+        import runpy
+        from unittest import mock
+
+        from django.conf import settings
+        from django.utils.module_loading import import_string
+
+        from .views import AboutList
+
+        # The settings as production loads them, whatever DEBUG is here.
+        with mock.patch.dict("os.environ", {"DEBUG": "false"}):
+            live = runpy.run_path(str(settings.BASE_DIR / "base" / "settings.py"))["REST_FRAMEWORK"]
+        renderers = [import_string(r) for r in live["DEFAULT_RENDERER_CLASSES"]]
+        negotiation = import_string(live["DEFAULT_CONTENT_NEGOTIATION_CLASS"])
+
+        with (
+            mock.patch.object(AboutList, "renderer_classes", renderers),
+            mock.patch.object(AboutList, "content_negotiation_class", negotiation),
+        ):
+            for accept in ["text/html", "text/html,application/xhtml+xml,*/*;q=0.8", "application/json"]:
+                response = self.client.get(reverse("about:list"), HTTP_ACCEPT=accept)
+                self.assertEqual(response.status_code, 200, accept)
+                self.assertEqual(response["Content-Type"], "application/json", accept)
 
 
 class CorsTestCase(APITestCase):
