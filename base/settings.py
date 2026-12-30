@@ -336,7 +336,7 @@ HEALTH_CERT_HOSTS = [
     for h in (
         os.getenv("HEALTH_CERT_HOSTS")
         or "www.aghoghomena.com,api.aghoghomena.com,command.aghoghomena.com,"
-        "analytics.aghoghomena.com,stats.aghoghomena.com"
+        "board.aghoghomena.com,stats.aghoghomena.com"
     ).split(",")
     if h.strip()
 ]
