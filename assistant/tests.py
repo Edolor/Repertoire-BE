@@ -773,6 +773,13 @@ class PromptTests(TestCase):
         self.assertIn("by its name", CLASSIFIER_PROMPT)
         self.assertIn("{message}", CLASSIFIER_PROMPT)
 
+    def test_questions_about_the_assistant_itself_are_welcome(self):
+        from .prompts import CLASSIFIER_PROMPT, SYSTEM_PROMPT
+
+        # "How were you built?" was refused as off topic.
+        self.assertIn("how it was built", CLASSIFIER_PROMPT)
+        self.assertIn("/work/site-assistant", SYSTEM_PROMPT)
+
     def test_system_prompt_still_formats(self):
         from .prompts import SYSTEM_PROMPT
 
