@@ -1,5 +1,9 @@
 """Daily usage for the console: chat tokens, estimated cost, refusals and
-rate-limit hits, by UTC day (the day the token budget resets on)."""
+rate-limit hits, by UTC day (the day the token budget resets on).
+
+The daily rows and their cost cover the answers only. `spent_today` also
+counts the check and the follow-up rewrite before each answer, so it is higher.
+"""
 from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.conf import settings

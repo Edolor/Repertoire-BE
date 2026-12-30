@@ -245,10 +245,10 @@ Load site content with `python manage.py ingest_site` (add `--dry-run` to see wh
 
 Everything is fetched before anything is written. If any source cannot be read, the command changes nothing and exits non-zero. Chunks from sources that no longer produce them are deleted on a full run and listed on a dry run.
 
-Vectors from two embedding models cannot be compared, and a normal run (the console's included) skips unchanged chunks, so after a change search would keep working but return poor matches, with no error. To change the provider or the embedding model once content is loaded:
+Vectors from two embedding models cannot be compared, and a normal run (the console's included) skips unchanged chunks, so after a change search would keep working but return poor matches, with no error. To change the provider or the embedding model once content is loaded, make the edits in Parameter Store (each deploy rewrites `.env` from it) and redeploy after steps 1 and 3; a plain `restart` keeps the old settings:
 
 1. Set `ASSISTANT_ENABLED=false`, the new `ASSISTANT_PROVIDER` and its key. Remove any `ASSISTANT_MODEL_*` and `ASSISTANT_PRICE_*` lines, which would override the new provider's defaults.
-2. Recreate the containers, then run `python manage.py ingest_site --reembed`. If it stops part way, run it again.
+2. Run `python manage.py ingest_site --reembed`. If it stops part way, run it again.
 3. Set `ASSISTANT_ENABLED=true`.
 
 Going back works the same way. Do it before reverting to a version without `--reembed`.
