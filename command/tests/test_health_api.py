@@ -246,6 +246,7 @@ class DatabaseCheckTests(TestCase):
 
 
 @own_cache
+@override_settings(HEALTH_PHOENIX_URL="http://phoenix.internal:6006/healthz")
 class HealthEndpointTests(DevConsoleTestCase):
     def setUp(self):
         super().setUp()
@@ -291,6 +292,15 @@ class HealthEndpointTests(DevConsoleTestCase):
         for check in body["checks"]:
             self.assertEqual(set(check), {"id", "label", "status", "detail", "checked_at"})
             self.assertIn(check["status"], {"ok", "warning", "failing"})
+
+    @override_settings(HEALTH_PHOENIX_URL="")
+    def test_phoenix_is_left_out_without_an_address(self):
+        body = self.client.get(HEALTH).json()
+        self.assertEqual(
+            [c["id"] for c in body["checks"]],
+            ["database", "deploy", "backup", "certificates", "purge", "budget", "umami"],
+        )
+        self.assertEqual(self.calls["phoenix"], 0)
 
     def test_network_checks_are_cached_for_a_minute(self):
         self.client.get(HEALTH)

@@ -178,7 +178,8 @@ Each check is `ok`, `warning` or `failing` with one plain sentence, and
 | HTTPS certificates | under 21 days left | under 7 days, invalid, or no answer |
 | Nightly click purge | over 26 hours old, or never ran | |
 | Assistant budget today | 80% of the daily token budget | 100% (the assistant is paused) |
-| Phoenix and Umami | no address set | no answer within 2 seconds, or an error status |
+| Umami | no address set | no answer within 2 seconds, or an error status |
+| Phoenix (only with `HEALTH_PHOENIX_URL` set) | | no answer within 2 seconds, or an error status |
 
 The certificate, Phoenix and Umami checks run side by side, time out after
 2 seconds and are cached for a minute. Nothing in the answer names an
@@ -192,8 +193,8 @@ itself. `scripts/start_new_container.sh` writes `DEPLOYED_AT` and
 
 ```env
 HEALTH_CERT_HOSTS=www.aghoghomena.com,api.aghoghomena.com
-HEALTH_PHOENIX_URL=http://phoenix:6006/healthz
-HEALTH_UMAMI_URL=http://umami:3000/api/heartbeat
+HEALTH_PHOENIX_URL=              # e.g. http://phoenix:6006/healthz; empty leaves the check out
+HEALTH_UMAMI_URL=https://stats.aghoghomena.com/api/heartbeat
 ```
 
 ### Site analytics

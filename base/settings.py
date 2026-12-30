@@ -328,7 +328,7 @@ ANALYTICS_CLICK_RATE = int(os.getenv("ANALYTICS_CLICK_RATE", "120"))  # batches 
 ANALYTICS_RETENTION_DAYS = int(os.getenv("ANALYTICS_RETENTION_DAYS", "90"))
 
 # Health page (command/health.py). The public hostnames whose HTTPS
-# certificates are checked, and the internal addresses of the Phoenix and
+# certificates are checked, and the addresses of the Phoenix and
 # Umami services (docker-compose service names). These addresses never
 # appear in the page; it only says whether each one answered.
 HEALTH_CERT_HOSTS = [
@@ -336,8 +336,10 @@ HEALTH_CERT_HOSTS = [
     for h in os.getenv("HEALTH_CERT_HOSTS", "www.aghoghomena.com,api.aghoghomena.com").split(",")
     if h.strip()
 ]
-HEALTH_PHOENIX_URL = os.getenv("HEALTH_PHOENIX_URL", "http://phoenix:6006/healthz")
-HEALTH_UMAMI_URL = os.getenv("HEALTH_UMAMI_URL", "http://umami:3000/api/heartbeat")
+# Phoenix is not running, so it has no default and its check is left out.
+HEALTH_PHOENIX_URL = os.getenv("HEALTH_PHOENIX_URL", "")
+# Umami runs on its own server, so it is asked at its public address.
+HEALTH_UMAMI_URL = os.getenv("HEALTH_UMAMI_URL", "https://stats.aghoghomena.com/api/heartbeat")
 # Written into .env by scripts/start_new_container.sh on every deploy.
 DEPLOYED_AT = os.getenv("DEPLOYED_AT", "")
 DEPLOY_REVISION = os.getenv("DEPLOY_REVISION", "")

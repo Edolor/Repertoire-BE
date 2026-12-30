@@ -224,6 +224,12 @@ CHECKS = [
 ]
 
 
+def _checks():
+    """The checks to run. Phoenix is optional: with no address it is left out
+    rather than shown as a problem nobody can act on."""
+    return [c for c in CHECKS if c[0] != "phoenix" or settings.HEALTH_PHOENIX_URL]
+
+
 def _run(check_id, label, check, now):
     try:
         status, detail = check(now)
@@ -251,8 +257,9 @@ def _run_cached(check_id, label, check, now):
 
 def run_checks(now=None) -> dict:
     now = now or timezone.now()
+    table = _checks()
     results = {}
-    network = [c for c in CHECKS if c[3]]
+    network = [c for c in table if c[3]]
     with ThreadPoolExecutor(max_workers=len(network)) as pool:
         # The network checks start first and run while the database ones
         # work on this thread, which owns the connection.
@@ -260,11 +267,11 @@ def run_checks(now=None) -> dict:
             check_id: pool.submit(_run_cached, check_id, label, check, now)
             for check_id, label, check, _ in network
         }
-        for check_id, label, check, remote in CHECKS:
+        for check_id, label, check, remote in table:
             if not remote:
                 results[check_id] = _run(check_id, label, check, now)
         for check_id, future in pending.items():
             results[check_id] = future.result()
-    checks = [results[check_id] for check_id, *_ in CHECKS]
+    checks = [results[check_id] for check_id, *_ in table]
     worst = max((c["status"] for c in checks), key=_RANK.__getitem__)
     return {"status": worst, "checked_at": now.isoformat(), "checks": checks}
