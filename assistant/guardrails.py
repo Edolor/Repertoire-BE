@@ -21,7 +21,7 @@ from django.conf import settings
 from . import tracing
 from .llm import CompletionRequest, Message, get_llm_client
 from .llm.modelmap import resolve as resolve_model
-from .prompts import CLASSIFIER_PROMPT
+from .prompts import CLASSIFIER_PROMPT, FOLLOW_UP_LABEL, PREVIOUS_EXCHANGES
 
 log = logging.getLogger("assistant")
 
@@ -35,6 +35,8 @@ class GuardrailResult:
     notice: Optional[str] = None
     # Which check refused it: "length", "injection" or "classifier".
     stage: Optional[str] = None
+    # The message only makes sense with the exchange before it ("Why?").
+    follow_up: bool = False
 
 
 _INJECTION = re.compile(
@@ -98,8 +100,9 @@ def redact_pii(text: str) -> GuardrailResult:
     return GuardrailResult(True, sanitized=text)
 
 
-def classify(text: str) -> GuardrailResult:
-    """Most expensive check: a small model. Runs last.
+def classify(text: str, previous: str = "") -> GuardrailResult:
+    """Most expensive check: a small model. Runs last. `previous` holds
+    the exchanges before this message, if there were any.
 
     Fail-open by design: a classifier outage (transient 503 etc.) must
     NOT 500 the request or block all legitimate traffic. The cheap regex
@@ -110,7 +113,11 @@ def classify(text: str) -> GuardrailResult:
     req = CompletionRequest(
         messages=[Message(role="user", content=text)],
         model="fast-classifier",
-        system_prompt=CLASSIFIER_PROMPT.format(message=text),
+        system_prompt=CLASSIFIER_PROMPT.format(
+            message=text,
+            follow_up_label=FOLLOW_UP_LABEL if previous else "",
+            previous=PREVIOUS_EXCHANGES.format(previous=previous) if previous else "",
+        ),
         temperature=0.0,
         max_tokens=8,
     )
@@ -155,16 +162,18 @@ def classify(text: str) -> GuardrailResult:
                 False, "I can only help with questions about this site's work."
             )
         else:
-            result = GuardrailResult(True)
+            result = GuardrailResult(
+                True, follow_up=bool(previous) and label.startswith("FOLLOW_UP")
+            )
         tracing.guard_result(span, result)
         return result
 
 
-def screen_input(text: str) -> GuardrailResult:
+def screen_input(text: str, previous: str = "") -> GuardrailResult:
     with tracing.span("input_guard", tracing.GUARDRAIL) as outer:
         tracing.set_input(outer, tracing.private_text(text))
         tracing.set_attrs(outer, {"assistant.input.chars": len(text)})
-        result = _screen_input(text)
+        result = _screen_input(text, previous)
         tracing.guard_result(outer, result)
         tracing.set_attrs(
             outer,
@@ -176,7 +185,7 @@ def screen_input(text: str) -> GuardrailResult:
         return result
 
 
-def _screen_input(text: str) -> GuardrailResult:
+def _screen_input(text: str, previous: str = "") -> GuardrailResult:
     for name, check in (("length", check_length), ("injection", check_injection)):
         with tracing.span(f"guard.{name}", tracing.GUARDRAIL) as span:
             r = check(text)
@@ -193,13 +202,17 @@ def _screen_input(text: str) -> GuardrailResult:
         )
     text = pii.sanitized or text
 
+    follow_up = False
     if getattr(settings, "ASSISTANT_USE_CLASSIFIER", True):
-        topic = classify(text)
+        topic = classify(text, previous)
         if not topic.allowed:
             topic.stage = "classifier"
             return topic
+        follow_up = topic.follow_up
 
-    return GuardrailResult(True, sanitized=text, notice=pii.notice)
+    return GuardrailResult(
+        True, sanitized=text, notice=pii.notice, follow_up=follow_up
+    )
 
 
 # ---- output side ---------------------------------------------------------
@@ -241,7 +254,7 @@ def _instruction_shingles() -> set[tuple[str, ...]]:
     )
     return _shingles(_words(fixed)) | _shingles(
         _words(CLASSIFIER_PROMPT.replace("{message}", " "))
-    )
+    ) | _shingles(_words(FOLLOW_UP_LABEL))
 
 
 _INSTRUCTIONS = _instruction_shingles()

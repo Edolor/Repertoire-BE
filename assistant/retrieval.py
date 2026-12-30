@@ -13,6 +13,7 @@ over the lists it appears in.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 
@@ -21,9 +22,12 @@ from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
 from pgvector.django import CosineDistance
 
 from . import tracing
-from .llm import get_llm_client
+from .llm import CompletionRequest, Message, get_llm_client
 from .llm.modelmap import resolve as resolve_model
 from .models import Document
+from .prompts import REWRITE_PROMPT
+
+log = logging.getLogger("assistant")
 
 
 @dataclass
@@ -98,6 +102,35 @@ def _lexical_query(text: str) -> SearchQuery | None:
         q = SearchQuery(w, config="english", search_type="plain")
         query = q if query is None else query | q
     return query
+
+
+def standalone_question(question: str, previous: str) -> str:
+    """A follow-up such as "tell me about the last one", written out in
+    full so it can be searched. If the model fails, the question is
+    searched together with the exchanges before it."""
+    req = CompletionRequest(
+        messages=[Message(role="user", content=question)],
+        model="fast-classifier",
+        system_prompt=REWRITE_PROMPT.format(previous=previous),
+        temperature=0.0,
+        max_tokens=80,
+    )
+    with tracing.span("rewrite_follow_up", tracing.LLM) as span:
+        tracing.llm_request(
+            span,
+            model=resolve_model(req.model),
+            system=req.system_prompt,
+            messages=req.messages,
+            params={"temperature": req.temperature, "max_tokens": req.max_tokens},
+        )
+        try:
+            rewritten = get_llm_client().complete(req).strip()
+        except Exception as exc:
+            log.exception("follow-up rewrite failed; searching with the history")
+            tracing.error(span, exc, "rewrite failed")
+            rewritten = ""
+        tracing.set_output(span, tracing.private_text(rewritten))
+    return rewritten or f"{question}\n{previous}"
 
 
 def retrieve(query: str, k: int | None = None) -> list[Retrieved]:

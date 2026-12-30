@@ -64,7 +64,13 @@ from .llm import (
 from .llm.modelmap import resolve as resolve_model
 from .models import Conversation, Message
 from .prompts import NO_CONTEXT, SYSTEM_PROMPT
-from .retrieval import Retrieved, build_context, clean_title, retrieve
+from .retrieval import (
+    Retrieved,
+    build_context,
+    clean_title,
+    retrieve,
+    standalone_question,
+)
 
 log = logging.getLogger("assistant")
 
@@ -74,18 +80,27 @@ SOURCE_HOSTS = {
     "room.aghoghomena.com",
 }
 MAX_SOURCES = 4
+# What a follow-up question carries with it: the last exchanges, and enough
+# of each answer to hold the names "the first one" or "that" stands for. Two,
+# so "and the second?" still reaches the list it counts from.
+PREVIOUS_EXCHANGES = 2
+PREVIOUS_ANSWER_CHARS = 600
 
 
 def _sse(obj: dict) -> str:
     return f"data: {json.dumps(obj)}\n\n"
 
 
-def _get_conversation(conv_id, visitor_id: str) -> Conversation:
+def _find_conversation(conv_id) -> Conversation | None:
     if conv_id:
         try:
             return Conversation.objects.get(id=conv_id)
         except (Conversation.DoesNotExist, ValidationError, ValueError, TypeError):
             pass
+    return None
+
+
+def _new_conversation(visitor_id: str) -> Conversation:
     return Conversation.objects.create(visitor_id=visitor_id[:128])
 
 
@@ -104,6 +119,15 @@ def _history(conv: Conversation) -> list[LLMMessage]:
             history.append(LLMMessage(role="user", content=question.content))
             history.append(LLMMessage(role="model", content=answer.content))
     return history
+
+
+def _previous_exchanges(history: list[LLMMessage]) -> str:
+    """The last questions, each with the start of its answer, newest first."""
+    pairs = list(zip(history[::2], history[1::2]))[-PREVIOUS_EXCHANGES:]
+    return "\n\n".join(
+        f"{question.content}\n{answer.content[:PREVIOUS_ANSWER_CHARS]}"
+        for question, answer in reversed(pairs)
+    )
 
 
 def _sources(items: list[Retrieved]) -> list[dict]:
@@ -215,10 +239,15 @@ def _message(request, root):
     request_id = uuid.uuid4().hex
     tracing.set_attrs(root, {"assistant.request_id": request_id})
     tracing.set_input(root, tracing.private_text(user_text))
-    screen = screen_input(user_text)
+    # Earlier turns only: the current question is appended to the model
+    # request below, so reading history after saving it would send it twice.
+    conv = _find_conversation(conv_id)
+    history = _history(conv) if conv else []
+    previous = _previous_exchanges(history)
+    screen = screen_input(user_text, previous)
 
     if not screen.allowed:
-        conv = _get_conversation(conv_id, visitor_id)
+        conv = conv or _new_conversation(visitor_id)
         tracing.set_session(root, str(conv.id))
         _outcome(
             root,
@@ -245,7 +274,10 @@ def _message(request, root):
 
     clean = screen.sanitized or user_text
     try:
-        items = retrieve(clean)
+        # "Tell me about the first one" finds nothing by itself.
+        items = retrieve(
+            standalone_question(clean, previous) if screen.follow_up else clean
+        )
     except Exception as exc:
         # Embedding goes through the gateway too, so this is where a
         # gateway that is down or has no key shows up.
@@ -254,12 +286,9 @@ def _message(request, root):
         tracing.error(root, exc, "retrieval failed")
         return _unavailable()
 
-    conv = _get_conversation(conv_id, visitor_id)
+    conv = conv or _new_conversation(visitor_id)
     tracing.set_session(root, str(conv.id))
     tracing.set_attrs(root, {"assistant.notice": screen.notice})
-    # Earlier turns only: the current question is appended to the request
-    # below, so reading history after saving it would send it twice.
-    history = _history(conv)
     Message.objects.create(conversation=conv, role="user", content=clean)
 
     context = build_context(items) or NO_CONTEXT
