@@ -70,7 +70,7 @@ class AboutWriteTestCase(DevConsoleTestCase):
 
     def setUp(self):
         super().setUp()
-        patcher = mock.patch("command.views.notify_about_changed", return_value=True)
+        patcher = mock.patch("command.about_api.notify_about_changed", return_value=True)
         self.notify = patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -190,7 +190,7 @@ class ExperienceAPITests(AboutWriteTestCase):
             ("patch", detail, {"data": {"about": "Changed"}, "format": "json"}),
             ("delete", detail, {}),
         ]
-        broken = mock.patch("command.views.record", side_effect=RuntimeError("audit down"))
+        broken = mock.patch("command.base.record", side_effect=RuntimeError("audit down"))
         for method, url, kwargs in writes:
             with self.subTest(method=method), broken, self.assertLogs("django.request"):
                 with self.assertRaises(RuntimeError):

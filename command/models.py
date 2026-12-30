@@ -58,6 +58,8 @@ class IngestRun(models.Model):
     # A dry run lists what would change and changes nothing.
     dry_run = models.BooleanField(default=False)
     output = models.TextField(blank=True)
+    # What changed (or would, on a dry run), per source.
+    changes = models.JSONField(default=dict, blank=True, db_default={})
 
     class Meta:
         ordering = ["-started_at"]
@@ -96,3 +98,19 @@ class Heartbeat(models.Model):
 
     def __str__(self):
         return f"{self.name} ok at {self.last_ok_at:%Y-%m-%d %H:%M}"
+
+
+class HealthSample(models.Model):
+    """One health check's answer at one moment, taken every hour, so the
+    Health page can say since when something has been wrong."""
+
+    name = models.CharField(max_length=40)
+    status = models.CharField(max_length=7)
+    detail = models.CharField(max_length=300, blank=True)
+    at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        indexes = [models.Index(fields=["name", "-at"], name="command_health_name_at")]
+
+    def __str__(self):
+        return f"{self.at:%Y-%m-%d %H:%M} {self.name} {self.status}"

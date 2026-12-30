@@ -129,7 +129,7 @@ class ContactAPITests(DevConsoleTestCase):
         # refresh.
         older, _ = make_contacts()
         detail = f"{CONTACTS}{older.pk}/"
-        with mock.patch("command.views.notify_about_changed") as notify:
+        with mock.patch("command.about_api.notify_about_changed") as notify:
             response = self.client.patch(detail, {"read": True}, format="json")
             self.assertNotIn("revalidated", response.json())
             response = self.client.delete(detail)

@@ -1,20 +1,12 @@
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 
-from .views import (
-    ContactViewSet,
-    ConversationViewSet,
-    DocumentSourcesView,
-    DocumentViewSet,
-    ExperienceViewSet,
-    HeatmapPagesView,
-    HealthView,
-    HeatmapView,
-    HonourViewSet,
-    IngestRunViewSet,
-    UsageView,
-    WhoAmIView,
-)
+from .about_api import ExperienceViewSet, HonourViewSet
+from .base import WhoAmIView
+from .contact_api import ContactViewSet
+from .conversations_api import ConversationViewSet
+from .documents_api import DocumentSourcesView, DocumentViewSet, IngestRunViewSet
+from .insights_api import HealthView, HeatmapPagesView, HeatmapView, UsageView
 
 app_name = "command"
 

@@ -9,7 +9,7 @@ from about.models import Experience, Honour, gd_storage
 from command import urls as command_urls
 from command.authentication import CloudflareAccessAuthentication
 from command.models import AuditEntry
-from command.views import ConsoleAPIView, ConsoleHeaderRequired
+from command.base import ConsoleAPIView, ConsoleHeaderRequired
 from contact.models import Contact
 
 from .helpers import DevConsoleTestCase

@@ -64,6 +64,8 @@ class Conversation(models.Model):
 
 class Message(models.Model):
     ROLE_CHOICES = (("user", "user"), ("model", "model"))
+    GOOD, BAD = "good", "bad"
+    VERDICTS = ((GOOD, "good"), (BAD, "bad"))
 
     conversation = models.ForeignKey(
         Conversation, on_delete=models.CASCADE, related_name="messages"
@@ -74,6 +76,17 @@ class Message(models.Model):
     blocked_reason = models.CharField(max_length=64, blank=True)
     input_tokens = models.IntegerField(null=True, blank=True)
     output_tokens = models.IntegerField(null=True, blank=True)
+    # Which guard stopped a blocked answer ("link", say). blocked_reason
+    # only says that it was cut off.
+    block_detail = models.CharField(max_length=64, blank=True, default="", db_default="")
+    # Pages the answer was given: [{"title", "url"}].
+    sources = models.JSONField(default=list, blank=True, db_default=[])
+    # The owner's review of an answer, set in the console.
+    verdict = models.CharField(
+        max_length=4, choices=VERDICTS, blank=True, default="", db_default=""
+    )
+    # What was wrong, and what the answer should have said.
+    review_note = models.TextField(blank=True, default="", db_default="")
     created_at = models.DateTimeField(default=timezone.now)
 
     class Meta:

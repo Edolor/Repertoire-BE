@@ -16,7 +16,7 @@ from rest_framework import status
 from rest_framework.test import APIClient, APITransactionTestCase
 
 from about.models import Experience, Honour
-from command import views
+from command import about_api, contact_api
 from command.models import AuditEntry
 from contact.models import Contact
 
@@ -67,7 +67,7 @@ class StaleUpdateTests(AboutWriteTestCase):
         older, _ = make_contacts()
         copy = stale_copy(older, read_at=timezone.now())
         response, queries = self.patch_stale(
-            views.ContactViewSet, f"{CONTACTS}{older.pk}/", copy, {"read": False}
+            contact_api.ContactViewSet, f"{CONTACTS}{older.pk}/", copy, {"read": False}
         )
         self.assertFalse(response.json()["read"])
         older.refresh_from_db()
@@ -81,7 +81,7 @@ class StaleUpdateTests(AboutWriteTestCase):
         existing = Experience.objects.create(**experience_payload())
         copy = stale_copy(existing, about="Changed elsewhere")
         response, queries = self.patch_stale(
-            views.ExperienceViewSet, f"{EXPERIENCES}{existing.pk}/", copy,
+            about_api.ExperienceViewSet, f"{EXPERIENCES}{existing.pk}/", copy,
             {"about": "Built retrieval services"},
         )
         self.assertEqual(response.json()["about"], "Built retrieval services")
@@ -94,7 +94,7 @@ class StaleUpdateTests(AboutWriteTestCase):
         honour = Honour.objects.create(banner=STORED_NAME, **honour_payload())
         copy = stale_copy(honour, title="Changed elsewhere")
         response, queries = self.patch_stale(
-            views.HonourViewSet, f"{HONOURS}{honour.pk}/", copy,
+            about_api.HonourViewSet, f"{HONOURS}{honour.pk}/", copy,
             {"title": "Cloud Practitioner"}, fmt="multipart",
         )
         self.assertEqual(response.json()["title"], "Cloud Practitioner")
@@ -109,7 +109,7 @@ class StaleUpdateTests(AboutWriteTestCase):
         existing = Experience.objects.create(**experience_payload())
         copy = stale_copy(existing, location="Oshawa, ON")
         self.patch_stale(
-            views.ExperienceViewSet, f"{EXPERIENCES}{existing.pk}/", copy,
+            about_api.ExperienceViewSet, f"{EXPERIENCES}{existing.pk}/", copy,
             {"about": "Shipped search"},
         )
         existing.refresh_from_db()
@@ -129,10 +129,10 @@ class VanishedRowTests(AboutWriteTestCase):
     def rows(self):
         older, _ = make_contacts()
         return [
-            (views.ContactViewSet, CONTACTS, older),
-            (views.ExperienceViewSet, EXPERIENCES,
+            (contact_api.ContactViewSet, CONTACTS, older),
+            (about_api.ExperienceViewSet, EXPERIENCES,
              Experience.objects.create(**experience_payload())),
-            (views.HonourViewSet, HONOURS,
+            (about_api.HonourViewSet, HONOURS,
              Honour.objects.create(banner=STORED_NAME, **honour_payload())),
         ]
 
@@ -151,9 +151,9 @@ class VanishedRowTests(AboutWriteTestCase):
 
     def test_update_of_a_vanished_row_404_and_not_audited(self):
         data = {
-            views.ContactViewSet: {"read": True},
-            views.ExperienceViewSet: {"about": "Shipped search"},
-            views.HonourViewSet: {"title": "Solutions Architect"},
+            contact_api.ContactViewSet: {"read": True},
+            about_api.ExperienceViewSet: {"about": "Shipped search"},
+            about_api.HonourViewSet: {"title": "Solutions Architect"},
         }
         for viewset, base, instance in self.rows():
             with self.subTest(model=instance._meta.label_lower):

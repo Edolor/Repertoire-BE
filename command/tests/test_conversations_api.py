@@ -149,7 +149,7 @@ class ConversationListTests(DevConsoleTestCase):
             self.assertIn(name, response.json())
 
     def test_list_stops_at_the_limit(self):
-        from command.views import ConversationViewSet
+        from command.conversations_api import ConversationViewSet
 
         for i in range(3):
             conversation(timedelta(minutes=i), ("user", f"q{i}", "", None, None))
