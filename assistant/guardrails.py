@@ -18,7 +18,7 @@ from typing import Optional
 
 from django.conf import settings
 
-from . import tracing
+from . import ratelimit, tracing
 from .llm import CompletionRequest, Message, get_llm_client
 from .llm.modelmap import resolve as resolve_model
 from .prompts import CLASSIFIER_PROMPT, FOLLOW_UP_LABEL, PREVIOUS_EXCHANGES
@@ -144,6 +144,7 @@ def classify(text: str, previous: str = "") -> GuardrailResult:
             tracing.error(span, exc, "classifier unavailable, allowed")
             tracing.set_attrs(span, {"assistant.guard.fail_open": True})
             return GuardrailResult(True)
+        ratelimit.add_spend((in_tok or 0) + (out_tok or 0))
         # The label is one of our own words, never visitor text.
         tracing.llm_response(
             span, text=None, input_tokens=in_tok, output_tokens=out_tok
@@ -246,15 +247,19 @@ def _shingles(words: list[str]) -> set[tuple[str, ...]]:
 def _instruction_shingles() -> set[tuple[str, ...]]:
     from .prompts import SYSTEM_PROMPT
 
-    fixed = SYSTEM_PROMPT.replace("{context}", " ")
+    fixed = SYSTEM_PROMPT.format(context=" ", today=" ")
     # The contact rule is meant to be said ("email me@aghoghomena.com or
     # point to the contact section"), so its sentences are not a leak.
     fixed = " ".join(
         s for s in re.split(r"(?<=[.!?])\s+", fixed) if "aghoghomena" not in s
     )
-    return _shingles(_words(fixed)) | _shingles(
-        _words(CLASSIFIER_PROMPT.replace("{message}", " "))
-    ) | _shingles(_words(FOLLOW_UP_LABEL))
+    shingles = _shingles(_words(fixed))
+    for label in ("", FOLLOW_UP_LABEL):
+        prompt = CLASSIFIER_PROMPT.format(
+            message=" ", previous=" ", follow_up_label=label
+        )
+        shingles |= _shingles(_words(prompt))
+    return shingles
 
 
 _INSTRUCTIONS = _instruction_shingles()

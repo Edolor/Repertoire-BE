@@ -43,6 +43,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db.models import F
 from django.http import JsonResponse, StreamingHttpResponse
+from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
@@ -80,11 +81,9 @@ SOURCE_HOSTS = {
     "room.aghoghomena.com",
 }
 MAX_SOURCES = 4
-# What a follow-up question carries with it: the last exchanges, and enough
-# of each answer to hold the names "the first one" or "that" stands for. Two,
-# so "and the second?" still reaches the list it counts from.
+# How many exchanges a follow-up question carries with it. Two, so "and the
+# second?" still reaches the list it counts from.
 PREVIOUS_EXCHANGES = 2
-PREVIOUS_ANSWER_CHARS = 600
 
 
 def _sse(obj: dict) -> str:
@@ -122,10 +121,14 @@ def _history(conv: Conversation) -> list[LLMMessage]:
 
 
 def _previous_exchanges(history: list[LLMMessage]) -> str:
-    """The last questions, each with the start of its answer, newest first."""
+    """The last exchanges, newest first, for a follow-up to refer to.
+
+    Answers are whole, because "the last one" can be the end of a long
+    list. A question goes on one line, so it cannot pass for more turns.
+    """
     pairs = list(zip(history[::2], history[1::2]))[-PREVIOUS_EXCHANGES:]
     return "\n\n".join(
-        f"{question.content}\n{answer.content[:PREVIOUS_ANSWER_CHARS]}"
+        f"Visitor: {' '.join(question.content.split())}\nAssistant: {answer.content}"
         for question, answer in reversed(pairs)
     )
 
@@ -292,7 +295,9 @@ def _message(request, root):
     Message.objects.create(conversation=conv, role="user", content=clean)
 
     context = build_context(items) or NO_CONTEXT
-    system_prompt = SYSTEM_PROMPT.format(context=context)
+    system_prompt = SYSTEM_PROMPT.format(
+        context=context, today=f"{timezone.now():%B %Y}"
+    )
     sources = _sources(items)
     link_hosts = SITE_HOSTS | hosts_in(context)
 

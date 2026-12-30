@@ -446,7 +446,7 @@ def _provider_name() -> str:
     mode = (getattr(settings, "ASSISTANT_LLM", "") or "").lower()
     if mode == "fake":
         return ""
-    return "google"
+    return {"gemini": "google"}.get(settings.ASSISTANT_PROVIDER, settings.ASSISTANT_PROVIDER)
 
 
 def inject_headers(headers: Optional[dict] = None) -> dict:

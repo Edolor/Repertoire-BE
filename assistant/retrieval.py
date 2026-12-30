@@ -21,13 +21,16 @@ from django.conf import settings
 from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
 from pgvector.django import CosineDistance
 
-from . import tracing
+from . import ratelimit, tracing
 from .llm import CompletionRequest, Message, get_llm_client
 from .llm.modelmap import resolve as resolve_model
 from .models import Document
 from .prompts import REWRITE_PROMPT
 
 log = logging.getLogger("assistant")
+
+# Longest search text used when a follow-up could not be rewritten.
+FALLBACK_QUERY_CHARS = 2000
 
 
 @dataclass
@@ -123,14 +126,22 @@ def standalone_question(question: str, previous: str) -> str:
             messages=req.messages,
             params={"temperature": req.temperature, "max_tokens": req.max_tokens},
         )
+        parts, in_tok, out_tok = [], None, None
         try:
-            rewritten = get_llm_client().complete(req).strip()
+            for chunk in get_llm_client().stream(req):
+                parts.append(chunk.text)
+                in_tok = chunk.input_tokens or in_tok
+                out_tok = chunk.output_tokens or out_tok
         except Exception as exc:
             log.exception("follow-up rewrite failed; searching with the history")
             tracing.error(span, exc, "rewrite failed")
-            rewritten = ""
-        tracing.set_output(span, tracing.private_text(rewritten))
-    return rewritten or f"{question}\n{previous}"
+            parts = []
+        rewritten = "".join(parts).strip()
+        ratelimit.add_spend((in_tok or 0) + (out_tok or 0))
+        tracing.llm_response(
+            span, text=rewritten, input_tokens=in_tok, output_tokens=out_tok
+        )
+    return rewritten or f"{question}\n{previous}"[:FALLBACK_QUERY_CHARS]
 
 
 def retrieve(query: str, k: int | None = None) -> list[Retrieved]:

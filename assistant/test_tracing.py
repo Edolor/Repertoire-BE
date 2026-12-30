@@ -382,3 +382,10 @@ class TracingSwitchTests(TestCase):
             self.ask()
             tracing.force_flush()
         self.assertTrue(tracing.active())
+
+
+class ProviderNameTests(TestCase):
+    def test_spans_name_the_provider_in_use(self):
+        for provider, name in (("gemini", "google"), ("openai", "openai")):
+            with override_settings(ASSISTANT_LLM="", ASSISTANT_PROVIDER=provider):
+                self.assertEqual(tracing._provider_name(), name)
