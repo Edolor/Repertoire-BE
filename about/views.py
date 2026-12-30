@@ -1,7 +1,7 @@
 from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from .banners import banner_urls
+from base.drive_links import drive_urls
 from .models import Experience, Honour
 from .serializers import (
     ExperienceSerializer,
@@ -23,7 +23,8 @@ class AboutList(APIView):
             type="w").order_by("-start_date")
         education = Experience.objects.filter(type="e").order_by("-start_date")
 
-        context = {"banner_urls": banner_urls([*awards, *certifications])}
+        context = {"banner_urls": drive_urls(
+            honour.banner for honour in [*awards, *certifications])}
         awards_serializer = HonourSerializer(
             awards, many=True, context=context)
         certification_serializer = HonourSerializer(

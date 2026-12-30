@@ -6,6 +6,7 @@ from rest_framework import serializers
 
 from about.models import Experience, Honour
 from assistant.models import Document
+from base.drive_links import DriveImageField
 from contact.models import Contact
 
 from .models import IngestRun
@@ -34,14 +35,14 @@ class ExperienceSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class BannerField(serializers.ImageField):
+class BannerField(DriveImageField):
     """An image field whose URL may be missing.
 
-    The banner lives on Google Drive, and asking the storage for its URL
-    is a live Drive call. If Drive errors, the banner shows as null rather
-    than failing the response: after a write that response is built once
-    the row and its audit entry have committed, and a 500 there would also
-    skip the site refresh.
+    The banner lives on Google Drive, and the first request for its URL
+    after a save is a live Drive call. If Drive errors, the banner shows
+    as null rather than failing the response: after a write that response
+    is built once the row and its audit entry have committed, and a 500
+    there would also skip the site refresh.
     """
 
     def to_representation(self, value):

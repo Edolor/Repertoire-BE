@@ -7,6 +7,8 @@ from unittest import mock
 
 from gdstorage.storage import GoogleDriveStorage
 
+from base.testing import FakeDrive
+
 
 # Files live on Google Drive in production. Tests never call Drive.
 @mock.patch.object(GoogleDriveStorage, "url", lambda self, name: f"https://files.test/{name}")
@@ -87,3 +89,50 @@ class ProjectTestCase(APITestCase):
         response = self.client.get(reverse("project:list"), {"tag": "web"})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["count"], 1)
+
+
+class DriveLinkTestCase(APITestCase):
+    def setUp(self):
+        self.drive = FakeDrive().install(self, models.gd_storage)
+        self.projects = [
+            models.Project.objects.create(
+                title=f"Project {i}", description="D", created=date(2024, 1, i + 1),
+                thumbnail=f"thumb{i}.png", domain="wb")
+            for i in range(3)
+        ]
+        self.image = models.Image.objects.create(project=self.projects[0], url="shot.png")
+
+    def get(self, name, **kwargs):
+        response = self.client.get(reverse(name, kwargs=kwargs or None))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return response.json()
+
+    def test_list_asks_drive_once_per_thumbnail(self):
+        first = self.get("project:list")
+        self.assertEqual(
+            [p["thumbnail"] for p in first["results"]],
+            [f"https://drive.test/thumb{i}.png?v=1" for i in (2, 1, 0)])
+        self.assertEqual(len(self.drive.searches), 3)
+        self.drive.searches.clear()
+        self.assertEqual(self.get("project:list"), first)
+        self.assertEqual(self.drive.searches, [])
+
+    def test_detail_reuses_the_links_the_list_found(self):
+        self.get("project:list")
+        self.drive.searches.clear()
+        body = self.get("project:detail", pk=self.projects[0].pk)
+        self.assertEqual(body["thumbnail"], "https://drive.test/thumb0.png?v=1")
+        self.assertEqual(body["images"], ["https://drive.test/shot.png?v=1"])
+        self.assertEqual(
+            [p["thumbnail"] for p in body["other_projects"]],
+            ["https://drive.test/thumb2.png?v=1", "https://drive.test/thumb1.png?v=1"])
+        self.assertEqual(self.drive.searches, ["name = 'shot.png'"])
+
+    def test_saving_a_project_or_image_refreshes_its_link(self):
+        self.get("project:detail", pk=self.projects[0].pk)
+        self.drive.version = 2
+        self.projects[0].save()
+        self.image.save()
+        body = self.get("project:detail", pk=self.projects[0].pk)
+        self.assertEqual(body["thumbnail"], "https://drive.test/thumb0.png?v=2")
+        self.assertEqual(body["images"], ["https://drive.test/shot.png?v=2"])

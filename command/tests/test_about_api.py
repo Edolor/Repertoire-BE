@@ -7,6 +7,7 @@ from PIL import Image
 from rest_framework import status
 
 from about.models import Experience, Honour, gd_storage
+from base.testing import FakeDrive
 from command.models import AuditEntry
 from contact.models import Contact
 
@@ -317,6 +318,35 @@ class HonourAPITests(AboutWriteTestCase):
         # raised above; the storage helpers were not used either.
         gd_storage._save.assert_not_called()
         gd_storage.exists.assert_not_called()
+
+
+class HonourLinkTests(AboutWriteTestCase):
+    def setUp(self):
+        super().setUp()
+        self.drive = FakeDrive().install(self, gd_storage)
+        for i in range(3):
+            Honour.objects.create(banner=f"banner{i}.png", **honour_payload())
+
+    def test_list_asks_drive_once_per_banner(self):
+        first = self.client.get(HONOURS).json()
+        self.assertEqual(
+            {row["banner"] for row in first},
+            {f"https://drive.test/banner{i}.png?v=1" for i in range(3)})
+        self.assertEqual(len(self.drive.searches), 3)
+        self.drive.searches.clear()
+        self.assertEqual(self.client.get(HONOURS).json(), first)
+        self.assertEqual(self.drive.searches, [])
+
+    def test_public_page_and_console_share_links(self):
+        self.client.get("/about/")
+        self.drive.searches.clear()
+        self.client.get(HONOURS)
+        self.assertEqual(self.drive.searches, [])
+
+    def test_a_missing_file_is_null(self):
+        self.drive.missing.add("banner0.png")
+        banners = [row["banner"] for row in self.client.get(HONOURS).json()]
+        self.assertEqual(banners.count(None), 1)
 
 
 class HonourDriveDownTests(AboutWriteTestCase):

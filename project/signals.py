@@ -1,6 +1,7 @@
 import os
 from django.dispatch import receiver
-from django.db.models.signals import post_delete, pre_save
+from django.db.models.signals import post_delete, post_save, pre_save
+from base.drive_links import forget_drive_url
 from .models import Project, Image
 
 
@@ -64,3 +65,13 @@ def update_project_image(sender, instance, *args, **kwargs):
 
     except:
         pass
+
+
+@receiver(post_save, sender=Project)
+def refresh_thumbnail_link(sender, instance, **kwargs):
+    forget_drive_url(instance.thumbnail)
+
+
+@receiver(post_save, sender=Image)
+def refresh_image_link(sender, instance, **kwargs):
+    forget_drive_url(instance.url)

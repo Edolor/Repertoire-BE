@@ -14,7 +14,7 @@ class ExperienceSerializer(serializers.ModelSerializer):
 
 
 class HonourSerializer(serializers.ModelSerializer):
-    """Needs "banner_urls" in its context: see about.banners."""
+    """Needs "banner_urls" in its context: see base.drive_links."""
     type = serializers.CharField(source="get_type_display")
     banner = serializers.SerializerMethodField()
 

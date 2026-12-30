@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from base.drive_links import DriveImageField, drive_url
 from .models import Project
 
 
@@ -31,7 +32,7 @@ class ImageSerializer(serializers.RelatedField):
     Transform the representation and reduces the dimensions(nestedness)
     """
     def to_representation(self, value):
-        return value.url.url
+        return drive_url(value.url)
 
 
 class ProjectSerializerList(serializers.ModelSerializer):
@@ -40,6 +41,7 @@ class ProjectSerializerList(serializers.ModelSerializer):
     """
     tags = TagSerializer(many=True, read_only=True)
     url = serializers.HyperlinkedIdentityField(view_name="project:detail")
+    thumbnail = DriveImageField(read_only=True)
 
     class Meta:
         model = Project
@@ -55,6 +57,7 @@ class ProjectSerializerDetail(serializers.ModelSerializer):
     tags = TagSerializer(many=True, read_only=True)
     url = serializers.HyperlinkedIdentityField(view_name="project:detail")
     other_projects = serializers.SerializerMethodField()
+    thumbnail = DriveImageField(read_only=True)
     images = ImageSerializer(many=True, read_only=True)
 
     # Resolve the actual value from (choices = CONST)

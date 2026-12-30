@@ -1,4 +1,3 @@
-import re
 from datetime import date, timedelta
 from unittest import mock
 
@@ -7,6 +6,8 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
+
+from base.testing import FakeDrive
 
 from .models import Honour, gd_storage
 
@@ -95,40 +96,9 @@ class CorsTestCase(APITestCase):
         self.assertEqual(response.json(), {"Status": "Ok"})
 
 
-class FakeDrive:
-    """Stands in for the Drive API client and records every search.
-
-    Only the client is replaced, so the storage's own lookup code still
-    runs and each search here is one network call in production.
-    """
-
-    def __init__(self):
-        self.searches = []
-        self.missing = set()
-        self.version = 1
-
-    def files(self):
-        return self
-
-    def list(self, q, fields):
-        self.searches.append(q)
-        self._q = q
-        return self
-
-    def execute(self):
-        found = re.match(r"name = '([^']+)'", self._q)
-        name = found.group(1) if found else None
-        if name is None or name in self.missing:
-            return {"files": []}
-        return {"files": [{"name": name, "webContentLink": f"https://drive.test/{name}?v={self.version}"}]}
-
-
 class BannerUrlTestCase(APITestCase):
     def setUp(self):
-        self.drive = FakeDrive()
-        patcher = mock.patch.object(gd_storage, "_drive_service", self.drive)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.drive = FakeDrive().install(self, gd_storage)
 
     def add_honours(self, count, start=0):
         for i in range(start, start + count):

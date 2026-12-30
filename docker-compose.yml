@@ -4,7 +4,7 @@ services:
   backend:
     build: .
     # createcachetable makes the assistant's rate-limit and budget tables
-    # and the banner link table.
+    # and the Drive link table.
     command: >
       sh -c "
       python manage.py migrate &&
