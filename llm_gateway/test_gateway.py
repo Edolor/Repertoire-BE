@@ -115,26 +115,6 @@ class GeminiProviderTests(unittest.TestCase):
         self.assertEqual((query.task_type, query.title), ("RETRIEVAL_QUERY", None))
 
 
-class RetryTests(unittest.TestCase):
-    def test_a_stream_that_fails_on_its_first_piece_is_started_again(self):
-        busy = Exception("busy")
-        busy.status_code = 503
-        starts = iter([busy, ["ok", Usage(1, 1)]])
-
-        def stream(body):
-            pieces = next(starts)
-            if isinstance(pieces, Exception):
-                raise pieces
-            yield from pieces
-
-        def start():
-            it = stream({})
-            return it, next(it)
-
-        with mock.patch.object(app.time, "sleep"):
-            self.assertEqual(app._with_retry(start)[1], "ok")
-
-
 class TransientTests(unittest.TestCase):
     def _error(self, **attrs):
         exc = Exception("boom")
@@ -206,6 +186,21 @@ class WireFormatTests(unittest.TestCase):
             lines,
             [{"text": "a"}, {"text": "b"}, {"done": True, "input_tokens": 3, "output_tokens": 2}],
         )
+
+    def test_a_stream_that_fails_on_its_first_piece_is_started_again(self):
+        busy = Exception("busy")
+        busy.status_code = 503
+        starts = iter([busy, ["ok", Usage(1, 1)]])
+
+        def stream(body):
+            pieces = next(starts)
+            if isinstance(pieces, Exception):
+                raise pieces
+            yield from pieces
+
+        with mock.patch.object(app.time, "sleep"):
+            lines = self._post("/stream", NS(name="stub", stream=stream), {"model": "m"})
+        self.assertEqual(lines[0], {"text": "ok"})
 
     def test_empty_answer_still_ends(self):
         lines = self._post("/stream", self._provider(Usage(3, 0)), {"model": "m"})

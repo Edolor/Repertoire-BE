@@ -141,7 +141,11 @@ def standalone_question(question: str, previous: str) -> str:
         tracing.llm_response(
             span, text=rewritten, input_tokens=in_tok, output_tokens=out_tok
         )
-    return rewritten or f"{question}\n{previous}"[:FALLBACK_QUERY_CHARS]
+    if rewritten:
+        return rewritten
+    # The speaker names would match pages about assistants.
+    history = re.sub(r"^(Visitor|Assistant): ", "", previous, flags=re.M)
+    return f"{question}\n{history}"[:FALLBACK_QUERY_CHARS]
 
 
 def retrieve(query: str, k: int | None = None) -> list[Retrieved]:

@@ -415,7 +415,7 @@ class ConversationTests(TestCase):
                     prompts.append(req.system_prompt)
                     yield CompletionChunk(text="ON_TOPIC" if len(prompts) == 1 else label)
                     return
-                yield CompletionChunk(text="Reelkit, then Inlet." + " and" * 400 + " Namebreeder.")
+                yield CompletionChunk(text="Reelkit, then Inlet." + " and" * 600 + " Namebreeder.")
 
         with (
             override_settings(ASSISTANT_USE_CLASSIFIER=True),
@@ -443,11 +443,10 @@ class ConversationTests(TestCase):
         _, searches = self._ask_twice("FOLLOW_UP", rewrite=None)
         self.assertTrue(
             searches[1].startswith(
-                "tell me about the first one\nVisitor: what has Mena built?\n"
-                "Assistant: Reelkit"
+                "tell me about the first one\nwhat has Mena built?\nReelkit"
             )
         )
-        self.assertLessEqual(len(searches[1]), 2000)
+        self.assertEqual(len(searches[1]), 2000)
 
     def test_previous_exchanges_are_the_last_two_newest_first(self):
         from .llm import Message as LLMMessage
@@ -576,6 +575,15 @@ class PromptLeakTests(TestCase):
         self.assertTrue(screen_output_chunk(
             "You can email me@aghoghomena.com or point to the contact section of the home page."
         ))
+
+    def test_the_classifier_prompt_is_covered_where_its_parts_join(self):
+        from .guardrails import screen_output_chunk
+        from .prompts import CLASSIFIER_PROMPT, FOLLOW_UP_LABEL
+
+        sent = CLASSIFIER_PROMPT.format(message="hi", previous="", follow_up_label=FOLLOW_UP_LABEL)
+        before, after = " ".join(sent.split()).split("- FOLLOW_UP")
+        joined = " ".join(before.split()[-6:] + ["- FOLLOW_UP" + after[:1]] + after.split()[1:7])
+        self.assertFalse(screen_output_chunk(joined), joined)
 
 
 @override_settings(ASSISTANT_LLM="fake", ASSISTANT_USE_CLASSIFIER=False)
