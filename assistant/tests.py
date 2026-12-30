@@ -461,6 +461,28 @@ class ConversationTests(TestCase):
         )
         self.assertEqual(_previous_exchanges([]), "")
 
+    def test_an_answer_the_visitor_stops_still_counts_toward_the_budget(self):
+        from .llm.base import CompletionChunk
+
+        with (
+            mock.patch(
+                "assistant.llm.fake.FakeClient.stream",
+                return_value=iter([CompletionChunk(text="word " * 200)] * 5),
+            ),
+            mock.patch("assistant.views.ratelimit.add_spend") as spend,
+            override_settings(ASSISTANT_LLM="fake", ASSISTANT_USE_CLASSIFIER=False),
+        ):
+            reply = self.client.post(
+                "/assistant/message/", {"message": "hi"}, content_type="application/json"
+            )
+            for frame in reply.streaming_content:
+                if b'"text"' in frame:
+                    break
+            # Not reply.close(): that also closes the test's database connection.
+            reply._iterator.close()
+        spend.assert_called_once()
+        self.assertGreater(spend.call_args.args[0], 250)
+
     def test_a_question_cannot_pass_for_more_turns(self):
         from .llm import Message as LLMMessage
         from .views import _previous_exchanges

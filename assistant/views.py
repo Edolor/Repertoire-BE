@@ -456,6 +456,11 @@ def _message(request, root):
             for span in (guard_span, llm_span):
                 if span is not None:
                     tracing.end(span)
+            if full and outcome in (None, "error"):
+                # The token counts come with the last piece, which never
+                # arrived. Four characters a token is close enough for a cap.
+                sent = len(system_prompt) + sum(len(m.content) for m in history)
+                ratelimit.add_spend((sent + len(full)) // 4)
             if outcome is None:
                 # The visitor left before the answer finished.
                 _outcome(root, "disconnected")
