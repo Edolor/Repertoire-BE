@@ -18,10 +18,12 @@ def send_response(sender, instance, created, raw=False, **kwargs):
     # The message is already saved, so a mail failure must not turn the
     # visitor's request into an error. Each mail is tried on its own, so a
     # refused reply address still lets the notification through.
-    for send, args in (
-        (contact_response, (instance.name, instance.email)),
-        (personal_message, (instance.name, instance.email, instance.message)),
-    ):
+    mails = [(personal_message, (instance.name, instance.email, instance.message, instance.is_spam))]
+    # Spam gets no reply: it would only confirm that somebody reads this. The
+    # owner still hears of it, in case the rule was wrong.
+    if not instance.is_spam:
+        mails.insert(0, (contact_response, (instance.name, instance.email)))
+    for send, args in mails:
         try:
             send(*args)
         except Exception:

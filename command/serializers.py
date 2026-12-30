@@ -1,14 +1,16 @@
 import logging
+from zoneinfo import ZoneInfo
 
 from django.db import models
 from django.utils import timezone
 from rest_framework import serializers
 
 from about.models import Experience, Honour
-from assistant.models import Document
+from assistant.models import Document, Message
 from base.drive_links import DriveImageField
 from contact.models import Contact
 
+from .conversations import BLOCK_LABELS, OUTCOMES
 from .models import IngestRun
 
 logger = logging.getLogger(__name__)
@@ -69,34 +71,63 @@ class HonourSerializer(serializers.ModelSerializer):
 
 
 class ContactSerializer(serializers.ModelSerializer):
-    """Messages are read only, apart from marking them read or unread."""
+    """Messages are read only, apart from read or unread and spam or not."""
 
-    read = serializers.BooleanField(write_only=True)
+    read = serializers.BooleanField(write_only=True, required=False)
 
     class Meta:
         model = Contact
-        fields = ["id", "name", "email", "message", "created", "read_at", "read"]
-        read_only_fields = ["id", "name", "email", "message", "created", "read_at"]
+        fields = ["id", "name", "email", "message", "created", "read_at", "is_spam",
+                  "deleted_at", "read"]
+        read_only_fields = ["id", "name", "email", "message", "created", "read_at", "deleted_at"]
 
     def validate(self, attrs):
-        # PATCH makes every field optional, but read is the only thing to change.
-        if "read" not in attrs:
-            raise serializers.ValidationError({"read": ["This field is required."]})
+        # Both are optional on their own, but a PATCH has to change something.
+        if not attrs:
+            raise serializers.ValidationError({"read": ["Send read or is_spam."]})
         return attrs
 
     def update(self, instance, validated_data):
-        if not validated_data["read"]:
-            instance.read_at = None
-        elif instance.read_at is None:
-            # Opening it again keeps the time it was first read.
-            instance.read_at = timezone.now()
-        instance.save(update_fields=["read_at"])
+        if "is_spam" in validated_data:
+            instance.is_spam = validated_data["is_spam"]
+        if "read" in validated_data:
+            if not validated_data["read"]:
+                instance.read_at = None
+            elif instance.read_at is None:
+                # Opening it again keeps the time it was first read.
+                instance.read_at = timezone.now()
+        instance.save(update_fields=["is_spam", "read_at"])
         return instance
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
         data["read"] = instance.read_at is not None
         return data
+
+
+def _one_of(*options):
+    """An optional query filter with a fixed set of values."""
+    return serializers.ChoiceField(
+        options,
+        allow_blank=True,
+        default="",
+        error_messages={"invalid_choice": f"Use one of: {', '.join(options)}."},
+    )
+
+
+class ConversationFilterSerializer(serializers.Serializer):
+    q = serializers.CharField(allow_blank=True, default="")
+    outcome = _one_of(*OUTCOMES)
+    review = _one_of("unreviewed", Message.GOOD, Message.BAD)
+    # Whose midnight since and until mean.
+    tz = serializers.CharField(allow_blank=True, default="")
+
+    def validate_tz(self, name):
+        try:
+            return ZoneInfo(name or "UTC")
+        except (KeyError, ValueError, OSError):
+            # OSError: a folder of zones ("America"), or a name too long.
+            raise serializers.ValidationError("Use a time zone like America/Toronto.")
 
 
 class ConversationSerializer(serializers.Serializer):
@@ -110,6 +141,7 @@ class ConversationSerializer(serializers.Serializer):
     refusals = serializers.IntegerField()
     input_tokens = serializers.IntegerField(allow_null=True)
     output_tokens = serializers.IntegerField(allow_null=True)
+    review = serializers.CharField()
 
 
 class MessageSerializer(serializers.Serializer):
@@ -120,6 +152,37 @@ class MessageSerializer(serializers.Serializer):
     input_tokens = serializers.IntegerField(allow_null=True)
     output_tokens = serializers.IntegerField(allow_null=True)
     created_at = serializers.DateTimeField()
+    block_detail = serializers.CharField()
+    block_label = serializers.SerializerMethodField()
+    sources = serializers.JSONField()
+    verdict = serializers.CharField()
+    review_note = serializers.CharField()
+
+    def get_block_label(self, message):
+        # A guard added without words still shows as its code.
+        return BLOCK_LABELS.get(message.block_detail, message.block_detail)
+
+
+class ReviewSerializer(serializers.ModelSerializer):
+    """The owner's verdict on one answer. Nothing else on it can change."""
+
+    review_note = serializers.CharField(allow_blank=True, max_length=4000)
+
+    class Meta:
+        model = Message
+        fields = ["verdict", "review_note"]
+
+    def validate(self, attrs):
+        if not attrs:
+            raise serializers.ValidationError("Send a verdict or a review_note.")
+        return attrs
+
+    def to_representation(self, instance):
+        return MessageSerializer(instance).data
+
+
+class ReviewExportFilterSerializer(serializers.Serializer):
+    verdict = _one_of(Message.GOOD, Message.BAD)
 
 
 class ConversationDetailSerializer(ConversationSerializer):
@@ -146,13 +209,43 @@ class DocumentSerializer(serializers.ModelSerializer):
         return document.embedding is not None
 
 
+class AuditFilterSerializer(serializers.Serializer):
+    area = serializers.CharField(allow_blank=True, default="")
+    model = serializers.CharField(allow_blank=True, default="")
+    object_id = serializers.CharField(allow_blank=True, default="")
+    before = serializers.CharField(allow_blank=True, default="")
+
+
+class DocumentFilterSerializer(serializers.Serializer):
+    q = serializers.CharField(allow_blank=True, default="")
+    state = _one_of("excluded", "no_vector")
+    source = serializers.CharField(allow_blank=True, default="")
+
+    def validate(self, attrs):
+        if not any(attrs.values()):
+            raise serializers.ValidationError(
+                {"source": "Choose a source, a state, or words to search for."}
+            )
+        return attrs
+
+
 class SourceSwitchSerializer(serializers.Serializer):
     source_url = serializers.CharField(max_length=500)
+    is_embedded = serializers.BooleanField()
+
+
+class DocumentSwitchSerializer(serializers.Serializer):
+    ids = serializers.ListField(child=serializers.IntegerField())
     is_embedded = serializers.BooleanField()
 
 
 class IngestRunSerializer(serializers.ModelSerializer):
     class Meta:
         model = IngestRun
-        fields = ["id", "started_at", "finished_at", "status", "started_by", "dry_run", "output"]
-        read_only_fields = ["id", "started_at", "finished_at", "status", "started_by", "output"]
+        fields = [
+            "id", "started_at", "finished_at", "status", "started_by", "dry_run",
+            "output", "changes",
+        ]
+        read_only_fields = [
+            "id", "started_at", "finished_at", "status", "started_by", "output", "changes",
+        ]

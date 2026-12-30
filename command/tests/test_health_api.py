@@ -164,8 +164,23 @@ class CertificateCheckTests(SimpleTestCase):
 
     def test_ok_names_the_soonest(self):
         self.assertEqual(
-            self.run_with({"www.example.test": 80, "api.example.test": 45}),
+            self.run_with({"www.example.test": 80, "api.example.test": 45})[:2],
             ("ok", "Valid for 45 more days on api.example.test, the soonest to expire."),
+        )
+
+    def test_lists_every_host(self):
+        *_, extra = self.run_with({"www.example.test": 80, "api.example.test": 5})
+        self.assertEqual(extra, {"items": [
+            {"host": "www.example.test", "days_left": 80,
+             "expires_at": (NOW + timedelta(days=80, hours=1)).isoformat()},
+            {"host": "api.example.test", "days_left": 5,
+             "expires_at": (NOW + timedelta(days=5, hours=1)).isoformat()},
+        ]})
+
+    def test_a_host_that_does_not_answer_has_no_dates(self):
+        *_, extra = self.run_with(error=socket.timeout("timed out"))
+        self.assertEqual(
+            extra["items"][0], {"host": "www.example.test", "expires_at": None, "days_left": None}
         )
 
     def test_thresholds(self):
@@ -181,21 +196,22 @@ class CertificateCheckTests(SimpleTestCase):
 
     def test_timeout_is_failing(self):
         self.assertEqual(
-            self.run_with(error=socket.timeout("timed out")),
+            self.run_with(error=socket.timeout("timed out"))[:2],
             ("failing", "www.example.test did not answer over HTTPS. "
                         "api.example.test did not answer over HTTPS."),
         )
 
     def test_untrusted_certificate_is_failing(self):
         error = ssl.SSLCertVerificationError("certificate has expired")
-        status_, detail = self.run_with(error=error)
+        status_, detail, _ = self.run_with(error=error)
         self.assertEqual(status_, "failing")
         self.assertIn("The certificate for www.example.test is expired or not trusted.", detail)
         self.assertNotIn("certificate has expired", detail)
 
     @override_settings(HEALTH_CERT_HOSTS=[])
     def test_no_hosts_is_a_warning(self):
-        self.assertEqual(health.check_certificates(NOW)[0], "warning")
+        status_, _, extra = health.check_certificates(NOW)
+        self.assertEqual((status_, extra), ("warning", {"items": []}))
 
 
 @override_settings(HEALTH_PHOENIX_URL="http://phoenix.internal:6006/healthz")
@@ -254,7 +270,10 @@ class HealthEndpointTests(DevConsoleTestCase):
         caches["assistant_budget"].clear()
         # CHECKS holds the functions themselves, so patch them there.
         self.patch_checks(
-            certificates=lambda now: ("ok", "Valid for 60 more days on www.example.test, the soonest to expire."),
+            certificates=lambda now: (
+                "ok", "Valid for 60 more days on www.example.test, the soonest to expire.",
+                {"items": [{"host": "www.example.test", "expires_at": None, "days_left": 60}]},
+            ),
             phoenix=lambda now: ("ok", "Phoenix answered in 5 ms."),
             umami=lambda now: ("failing", "Umami could not be reached."),
         )
@@ -279,7 +298,7 @@ class HealthEndpointTests(DevConsoleTestCase):
     def test_shape_order_and_worst_status(self):
         beat_at("backup", datetime.now(dt_timezone.utc) - timedelta(hours=2))
         body = self.client.get(HEALTH).json()
-        self.assertEqual(set(body), {"status", "checked_at", "checks"})
+        self.assertEqual(set(body), {"status", "checked_at", "checks", "changes"})
         self.assertEqual(
             [c["id"] for c in body["checks"]],
             ["database", "deploy", "backup", "certificates", "purge", "budget", "phoenix", "umami"],
@@ -290,7 +309,11 @@ class HealthEndpointTests(DevConsoleTestCase):
         self.assertEqual(by_id["umami"]["label"], "Analytics (Umami)")
         self.assertEqual(body["status"], "failing")
         for check in body["checks"]:
-            self.assertEqual(set(check), {"id", "label", "status", "detail", "checked_at"})
+            extra = {"items"} if check["id"] == "certificates" else set()
+            self.assertEqual(
+                set(check),
+                {"id", "label", "status", "detail", "checked_at", "since", "days"} | extra,
+            )
             self.assertIn(check["status"], {"ok", "warning", "failing"})
 
     @override_settings(HEALTH_PHOENIX_URL="")

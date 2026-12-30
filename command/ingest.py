@@ -1,7 +1,7 @@
 """Runs ingest_site in a background thread for the console.
 
 The command's output goes onto the IngestRun row as it is written, so the
-console can show progress while it runs. A run still marked running after
+console can show progress while it runs. What changed is added at the end. A run still marked running after
 STALE_AFTER was cut off (the server restarted, say) and is closed as failed
 before a new one starts.
 """
@@ -58,14 +58,20 @@ def run(pk) -> None:
     writer = _RowWriter(pk)
     args = ["--dry-run"] if ingest.dry_run else []
     status = IngestRun.FAILED
+    changes = {}
     try:
-        call_command("ingest_site", *args, stdout=writer, stderr=writer)
+        call_command(
+            "ingest_site", *args, stdout=writer, stderr=writer, changes=changes
+        )
         status = IngestRun.SUCCEEDED
     except Exception as exc:  # the console shows it; the log keeps the trace
         writer.write(f"\nFailed: {exc}")
     finally:
         IngestRun.objects.filter(pk=pk).update(
-            status=status, finished_at=timezone.now(), output=_tail(writer.text())
+            status=status,
+            finished_at=timezone.now(),
+            output=_tail(writer.text()),
+            changes=changes,
         )
 
 

@@ -24,7 +24,9 @@ means no model is configured or the gateway cannot be reached, and
 at most four, one per URL, and only https links on aghoghomena.com,
 www.aghoghomena.com or room.aghoghomena.com, so text planted in indexed
 content can never put a foreign link in front of a visitor. The frame is
-left out when nothing qualifies, and a refused message never has one.
+left out when nothing qualifies, and a refused message never has one. The
+same list is stored on the reply, with the guard that stopped it if one
+did, for the owner to review.
 
 Each message is one trace (see tracing.py): a root span that lives until
 the stream ends, with the guard checks, retrieval and the model call under
@@ -266,6 +268,7 @@ def _message(request, root):
                 user_text[: settings.ASSISTANT_MAX_INPUT_CHARS]
             ).sanitized,
             blocked_reason=(screen.reason or "blocked")[:64],
+            block_detail=screen.stage or "",
         )
 
         def blocked_stream():
@@ -424,6 +427,8 @@ def _message(request, root):
                 role="model",
                 content=full,
                 blocked_reason=reason,
+                block_detail=blocked_by or "",
+                sources=sources,
                 input_tokens=in_tok or None,
                 output_tokens=out_tok or None,
             )
@@ -448,6 +453,7 @@ def _message(request, root):
                 role="model",
                 content=full,
                 blocked_reason="error",
+                sources=sources,
             )
             yield _sse({"error": "Something went wrong."})
         finally:

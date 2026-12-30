@@ -37,8 +37,9 @@ Unchanged chunks are skipped (no re-embed, no API spend). Chunks whose
 source no longer produces them, including sources that are gone
 altogether, are deleted; --dry-run lists them instead. The curation flag
 (is_embedded) set in the admin is preserved across re-ingests while the
-chunk's text is unchanged. Editing a page changes its chunks' hashes, so
-the new chunks start included and need curating again.
+chunk's text is unchanged. Editing a page changes its chunks' hashes. If
+every chunk of the source was excluded, the new ones start excluded too;
+if only some were, the new ones start included and need curating again.
 """
 
 from __future__ import annotations
@@ -452,8 +453,22 @@ def _embed_document(client, title: str, chunk: str) -> list[float]:
     ).vector
 
 
+def _starts_included(source_url: str) -> bool:
+    """False when the owner has switched the whole source off, so an edit to
+    the page does not bring it back. Read when the chunk is stored, since
+    the console can switch a source while this runs."""
+    flags = set(
+        Document.objects.filter(source_url=source_url).values_list(
+            "is_embedded", flat=True
+        )
+    )
+    return not flags or True in flags
+
+
 class Command(BaseCommand):
     help = "Ingest site content into the assistant's pgvector store."
+    # A dict the console passes to call_command, filled in with what changed.
+    stealth_options = ("changes",)
 
     def add_arguments(self, parser):
         parser.add_argument("--dry-run", action="store_true")
@@ -654,28 +669,48 @@ class Command(BaseCommand):
         self.stdout.write(f"collected {len(records)} chunk(s)")
 
         seen: set[str] = set()
-        created = skipped = embedded = 0
+        created = skipped = embedded = unchanged = 0
+        # One entry per source that gains or loses chunks.
+        sources: dict[str, dict] = {}
+        gained_included: set[str] = set()
+
+        def source(url: str, title: str) -> dict:
+            return sources.setdefault(
+                url,
+                {"url": url, "title": title, "added": 0, "removed": 0, "excluded_lost": 0},
+            )
 
         for source_url, title, chunk in records:
             h = _hash(source_url, chunk)
+            if h in seen:
+                # The same text twice on one page is stored once.
+                skipped += 1
+                continue
             seen.add(h)
             existing = Document.objects.filter(content_hash=h).first()
             if existing:
                 skipped += 1
+                unchanged += 1
                 if (existing.embedding is None or opts["reembed"]) and not dry:
                     existing.embedding = _embed_document(client, title, chunk)
                     existing.save(update_fields=["embedding"])
                     embedded += 1
                 continue
             created += 1
+            url = source_url[:500]
+            source(url, title[:300])["added"] += 1
+            vec = None if dry else _embed_document(client, title, chunk)
+            included = _starts_included(url)
+            if included:
+                gained_included.add(url)
             if dry:
                 continue
-            vec = _embed_document(client, title, chunk)
             Document.objects.create(
-                source_url=source_url[:500],
+                source_url=url,
                 title=title[:300],
                 chunk=chunk,
                 content_hash=h,
+                is_embedded=included,
                 embedding=vec,
             )
             embedded += 1
@@ -690,15 +725,27 @@ class Command(BaseCommand):
             )
             stale_n = 0
         else:
-            counts: dict[str, int] = {}
-            for url in stale.values_list("source_url", flat=True):
-                counts[url] = counts.get(url, 0) + 1
-            for url, n in sorted(counts.items()):
-                verb = "would delete" if dry else "delete"
-                self.stdout.write(f"  {verb} {n} chunk(s) from {url}")
+            for url, title, included in stale.values_list(
+                "source_url", "title", "is_embedded"
+            ):
+                row = source(url, title)
+                row["removed"] += 1
+                if not included and url in gained_included:
+                    row["excluded_lost"] += 1
+            for url, row in sorted(sources.items()):
+                if row["removed"]:
+                    verb = "would delete" if dry else "delete"
+                    self.stdout.write(f"  {verb} {row['removed']} chunk(s) from {url}")
             if not dry:
                 stale.delete()
 
+        if opts.get("changes") is not None:
+            opts["changes"].update(
+                sources=[sources[url] for url in sorted(sources)],
+                added=created,
+                removed=stale_n,
+                unchanged=unchanged,
+            )
         self.stdout.write(
             self.style.SUCCESS(
                 f"{'DRY-RUN ' if dry else ''}created={created} "

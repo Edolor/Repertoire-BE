@@ -9,6 +9,9 @@ not run".
 The network checks (certificates, Phoenix, Umami) run side by side with
 short timeouts and are cached for a minute, so the page answers in about
 two seconds at worst and a burst of refreshes does not repeat them.
+
+What the page says about the past comes from the samples `manage.py
+sample_health` stores every hour, never from the checks themselves.
 """
 import logging
 import socket
@@ -22,20 +25,24 @@ from django.conf import settings
 from django.core.cache import cache
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
+from django.db.models import F, Value, Window
+from django.db.models.functions import Lag, TruncDate
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from .models import Heartbeat
+from .models import Heartbeat, HealthSample
 from .usage import budget_today
 
 logger = logging.getLogger(__name__)
 
 OK, WARNING, FAILING = "ok", "warning", "failing"
 _RANK = {OK: 0, WARNING: 1, FAILING: 2}
+# A day on which a check stored no sample.
+NONE = "none"
 
 NETWORK_TIMEOUT = 2  # seconds, for each TLS handshake and HTTP request
 CACHE_SECONDS = 60
-CACHE_PREFIX = "health:v1:"
+CACHE_PREFIX = "health:v2:"
 
 BACKUP_WARN = timedelta(hours=26)
 BACKUP_FAIL = timedelta(hours=50)
@@ -44,6 +51,9 @@ CERT_WARN_DAYS = 21
 CERT_FAIL_DAYS = 7
 BUDGET_WARN_SHARE = 0.8
 SLOW_DATABASE_MS = 1000
+
+HISTORY_DAYS = 30
+CHANGES_SHOWN = 20
 
 
 def _plural(n, one, many=None):
@@ -147,44 +157,48 @@ def _context():
     return ssl.create_default_context()
 
 
-def _days_left(host, now):
-    """Days until the certificate the host serves expires, read from a TLS
+def _expiry(host):
+    """When the certificate the host serves expires, read from a TLS
     handshake. Raises on no answer or on a certificate that fails checks."""
     with socket.create_connection((host, 443), timeout=NETWORK_TIMEOUT) as sock:
         with _context().wrap_socket(sock, server_hostname=host) as tls:
             cert = tls.getpeercert()
-    expires = datetime.fromtimestamp(ssl.cert_time_to_seconds(cert["notAfter"]), dt_timezone.utc)
-    return (expires - now).days
+    return datetime.fromtimestamp(ssl.cert_time_to_seconds(cert["notAfter"]), dt_timezone.utc)
 
 
 def _one_certificate(host, now):
-    """(status, detail, days left or None) for one hostname."""
+    """(status, detail, item) for one hostname. The item's dates are None
+    when no certificate could be read."""
+    unread = {"host": host, "expires_at": None, "days_left": None}
     try:
-        days = _days_left(host, now)
+        expires = _expiry(host)
     except ssl.SSLCertVerificationError:
-        return FAILING, f"The certificate for {host} is expired or not trusted.", None
+        return FAILING, f"The certificate for {host} is expired or not trusted.", unread
     except (OSError, ssl.SSLError):
         # Timeouts, refused connections and failed lookups are all OSError.
-        return FAILING, f"{host} did not answer over HTTPS.", None
+        return FAILING, f"{host} did not answer over HTTPS.", unread
+    days = (expires - now).days
+    item = {"host": host, "expires_at": expires.isoformat(), "days_left": days}
     expiry = f"The certificate for {host} expires in {_plural(days, 'day')}."
     if days < CERT_FAIL_DAYS:
-        return FAILING, expiry, days
+        return FAILING, expiry, item
     if days < CERT_WARN_DAYS:
-        return WARNING, expiry, days
-    return OK, f"Valid for {_plural(days, 'more day')} on {host}, the soonest to expire.", days
+        return WARNING, expiry, item
+    return OK, f"Valid for {_plural(days, 'more day')} on {host}, the soonest to expire.", item
 
 
 def check_certificates(now):
     hosts = settings.HEALTH_CERT_HOSTS
     if not hosts:
-        return (WARNING, "No hostnames are set to check.")
+        return (WARNING, "No hostnames are set to check.", {"items": []})
     with ThreadPoolExecutor(max_workers=len(hosts)) as pool:
         found = list(pool.map(lambda host: _one_certificate(host, now), hosts))
+    extra = {"items": [item for _, _, item in found]}
     worst = max((status for status, _, _ in found), key=_RANK.__getitem__)
     if worst == OK:
-        _, detail, _ = min(found, key=lambda f: f[2])
-        return (OK, detail)
-    return (worst, " ".join(detail for status, detail, _ in found if status == worst))
+        _, detail, _ = min(found, key=lambda f: f[2]["days_left"])
+        return (OK, detail, extra)
+    return (worst, " ".join(detail for status, detail, _ in found if status == worst), extra)
 
 
 def _answers(name, url):
@@ -231,8 +245,13 @@ def _checks():
 
 
 def _run(check_id, label, check, now):
+    """One check's row. A check may add fields of its own to it, as a third
+    value (the certificates check lists its hosts)."""
+    extra = {}
     try:
-        status, detail = check(now)
+        status, detail, *rest = check(now)
+        if rest:
+            extra = rest[0]
     except Exception:
         logger.exception("health check %s could not run", check_id)
         status, detail = FAILING, "This check could not run. The server log has the reason."
@@ -242,6 +261,7 @@ def _run(check_id, label, check, now):
         "status": status,
         "detail": detail,
         "checked_at": now.isoformat(),
+        **extra,
     }
 
 
@@ -275,3 +295,111 @@ def run_checks(now=None) -> dict:
     checks = [results[check_id] for check_id, *_ in table]
     worst = max((c["status"] for c in checks), key=_RANK.__getitem__)
     return {"status": worst, "checked_at": now.isoformat(), "checks": checks}
+
+
+# The past, from HealthSample.
+
+
+def _samples():
+    """Samples of the checks the page shows now. A check that was removed or
+    switched off keeps its rows for a while, but nobody can act on them."""
+    return HealthSample.objects.filter(name__in=[check_id for check_id, *_ in _checks()])
+
+
+def latest_samples() -> dict:
+    """The newest sample of each check, by check id."""
+    rows = _samples().order_by("name", "-at", "-id").distinct("name")
+    return {row.name: row for row in rows}
+
+
+def latest_status() -> dict:
+    """The page's state as last sampled, for the summary. Runs no check."""
+    rows = latest_samples().values()
+    checked_at = max((row.at for row in rows), default=None)
+    return {
+        "status": max((row.status for row in rows), key=_RANK.__getitem__, default=OK),
+        "attention": sum(row.status != OK for row in rows),
+        # None: nothing has been sampled yet, so the status says nothing.
+        "checked_at": checked_at and checked_at.isoformat(),
+    }
+
+
+def _status_starts():
+    """The samples whose status differs from the one before, newest first.
+    `was` is that earlier status, empty for a check's first sample."""
+    before = Window(
+        Lag("status", default=Value("")),
+        partition_by=F("name"),
+        order_by=[F("at").asc(), F("id").asc()],
+    )
+    return list(
+        _samples()
+        .annotate(was=before)
+        .exclude(was=F("status"))
+        .order_by("-at", "-id")
+        .values("name", "status", "was", "at")
+    )
+
+
+def _worst_by_day(first) -> dict:
+    """{(check id, UTC date): worst status sampled that day}"""
+    start = datetime.combine(first, datetime.min.time(), tzinfo=dt_timezone.utc)
+    rows = (
+        _samples()
+        .filter(at__gte=start)
+        .annotate(day=TruncDate("at", tzinfo=dt_timezone.utc))
+        .values_list("name", "day", "status")
+        .distinct()
+    )
+    worst = {}
+    for name, day, status in rows:
+        worst[name, day] = max(worst.get((name, day), OK), status, key=_RANK.__getitem__)
+    return worst
+
+
+def with_history(body: dict, now=None) -> dict:
+    """run_checks()'s answer plus what the samples say: since when each check
+    has its status, its last 30 days, and the latest changes."""
+    now = now or timezone.now()
+    first = now.astimezone(dt_timezone.utc).date() - timedelta(days=HISTORY_DAYS - 1)
+    days = [first + timedelta(days=n) for n in range(HISTORY_DAYS)]
+    starts = _status_starts()
+    current = {}
+    for start in starts:
+        current.setdefault(start["name"], start)
+    worst = _worst_by_day(first)
+    labels = {check_id: label for check_id, label, *_ in CHECKS}
+
+    def since(check):
+        # The check may have changed after the last sample. Then no sample
+        # says when, and an older run of the same status would mislead.
+        start = current.get(check["id"])
+        if start is None or start["status"] != check["status"]:
+            return None
+        return start["at"].isoformat()
+
+    return {
+        **body,
+        "checks": [
+            {
+                **check,
+                "since": since(check),
+                "days": [
+                    {"date": day.isoformat(), "status": worst.get((check["id"], day), NONE)}
+                    for day in days
+                ],
+            }
+            for check in body["checks"]
+        ],
+        "changes": [
+            {
+                "name": start["name"],
+                "label": labels[start["name"]],
+                "from": start["was"],
+                "to": start["status"],
+                "at": start["at"].isoformat(),
+            }
+            for start in starts
+            if start["was"]
+        ][:CHANGES_SHOWN],
+    }

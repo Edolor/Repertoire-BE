@@ -2,7 +2,8 @@
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Max, Q
 from rest_framework import mixins, status, viewsets
-from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.decorators import action
+from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -12,7 +13,33 @@ from . import ingest
 from .audit import record, snapshot
 from .base import AuditedWritesMixin, ConsoleAPIView
 from .models import AuditEntry, IngestRun
-from .serializers import DocumentSerializer, IngestRunSerializer, SourceSwitchSerializer
+from .serializers import (
+    DocumentFilterSerializer,
+    DocumentSerializer,
+    DocumentSwitchSerializer,
+    IngestRunSerializer,
+    SourceSwitchSerializer,
+)
+
+
+def switch(request, documents, flag):
+    """Set the switch on these chunks, one audit entry each. Returns the ids
+    of the ones that were the other way round."""
+    with transaction.atomic():
+        changing = list(
+            documents.select_for_update()
+            .exclude(is_embedded=flag)
+            .only("id", "source_url", "is_embedded")
+            # Always locked in the same order, so two switches can't deadlock.
+            .order_by("id")
+        )
+        for document in changing:
+            before = snapshot(document)
+            document.is_embedded = flag
+            record(request, AuditEntry.UPDATE, document, before)
+        ids = [document.pk for document in changing]
+        Document.objects.filter(pk__in=ids).update(is_embedded=flag)
+    return ids
 
 
 class DocumentSourcesView(ConsoleAPIView, APIView):
@@ -37,21 +64,13 @@ class DocumentSourcesView(ConsoleAPIView, APIView):
         data = SourceSwitchSerializer(data=request.data)
         data.is_valid(raise_exception=True)
         url, flag = data.validated_data["source_url"], data.validated_data["is_embedded"]
-        if not Document.objects.filter(source_url=url).exists():
+        documents = Document.objects.filter(source_url=url)
+        if not documents.exists():
             raise NotFound("No documents come from that source.")
-        with transaction.atomic():
-            changing = list(
-                Document.objects.select_for_update()
-                .filter(source_url=url)
-                .exclude(is_embedded=flag)
-                .only("id", "source_url", "is_embedded")
-            )
-            for document in changing:
-                before = snapshot(document)
-                document.is_embedded = flag
-                record(request, AuditEntry.UPDATE, document, before)
-            Document.objects.filter(pk__in=[d.pk for d in changing]).update(is_embedded=flag)
-        return Response({"source_url": url, "is_embedded": flag, "changed": len(changing)})
+        ids = switch(request, documents, flag)
+        return Response(
+            {"source_url": url, "is_embedded": flag, "changed": len(ids), "changed_ids": ids}
+        )
 
 
 class DocumentViewSet(
@@ -62,21 +81,48 @@ class DocumentViewSet(
     mixins.UpdateModelMixin,
     viewsets.GenericViewSet,
 ):
-    """The chunks of one source (?source= is required), and PATCH
+    """Chunks by ?source=, ?q= (words in the text or title) and ?state=
+    (excluded or no_vector), at least one of them, and PATCH
     {"is_embedded": true|false} on one chunk. Documents come from
-    ingest_site, so there is no create or delete."""
+    ingest_site, so there is no create or delete.
+
+    All the chunks of a source are listed; a search stops at LIST_LIMIT.
+    """
+
+    LIST_LIMIT = 200
 
     queryset = Document.objects.defer("embedding").order_by("source_url", "id")
     serializer_class = DocumentSerializer
-    http_method_names = ["get", "patch", "head", "options"]
+    # post is only for bulk/.
+    http_method_names = ["get", "post", "patch", "head", "options"]
 
     def list(self, request, *args, **kwargs):
-        source = request.query_params.get("source", "").strip()
-        if not source:
-            raise ValidationError({"source": "Choose a source."})
+        filters = DocumentFilterSerializer(data=request.query_params.dict())
+        filters.is_valid(raise_exception=True)
+        q, state, source = (filters.validated_data[k] for k in ("q", "state", "source"))
         # has_vector needs the vector column, so it is read for these rows.
-        rows = Document.objects.filter(source_url=source).order_by("id")
+        rows = Document.objects.order_by("source_url", "id")
+        if source:
+            rows = rows.filter(source_url=source)
+        if q:
+            rows = rows.filter(Q(chunk__icontains=q) | Q(title__icontains=q))
+        if state == "excluded":
+            rows = rows.filter(is_embedded=False)
+        elif state == "no_vector":
+            rows = rows.filter(embedding__isnull=True)
+        if q or state:
+            rows = rows[: self.LIST_LIMIT]
         return Response(self.get_serializer(rows, many=True).data)
+
+    @action(detail=False, methods=["post"])
+    def bulk(self, request):
+        """{"ids": [..], "is_embedded": bool}: undoes a source switch, given
+        the changed_ids it answered with."""
+        data = DocumentSwitchSerializer(data=request.data)
+        data.is_valid(raise_exception=True)
+        ids, flag = data.validated_data["ids"], data.validated_data["is_embedded"]
+        changed = switch(request, Document.objects.filter(pk__in=ids), flag)
+        return Response({"changed": len(changed)})
 
 
 class IngestRunViewSet(

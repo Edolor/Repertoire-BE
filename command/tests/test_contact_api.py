@@ -11,6 +11,8 @@ from contact.models import Contact
 from .helpers import OWNER_EMAIL, DevConsoleTestCase
 
 CONTACTS = "/command/contacts/"
+# All the audit log may hold about a message.
+KEPT = {"id", "created", "read_at", "is_spam", "deleted_at"}
 
 
 def make_contacts():
@@ -34,7 +36,8 @@ class ContactAPITests(DevConsoleTestCase):
         self.assertEqual([row["name"] for row in rows], ["Newer", "Older"])
         self.assertEqual(
             set(rows[0]),
-            {"id", "name", "email", "message", "created", "read_at", "read"},
+            {"id", "name", "email", "message", "created", "read_at", "is_spam",
+             "deleted_at", "read"},
         )
         self.assertFalse(rows[0]["read"])
         self.assertIsNone(rows[0]["read_at"])
@@ -109,10 +112,11 @@ class ContactAPITests(DevConsoleTestCase):
         )
         self.assertIsNotNone(older.read_at)
         entry = AuditEntry.objects.get()
-        self.assertLessEqual(set(entry.after), {"id", "created", "read_at"})
+        self.assertLessEqual(set(entry.after), KEPT)
 
     def test_contact_delete_audited(self):
         older, newer = make_contacts()
+        Contact.objects.filter(pk=older.pk).update(deleted_at=timezone.now())
         response = self.client.delete(f"{CONTACTS}{older.pk}/")
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
         self.assertEqual(list(Contact.objects.all()), [newer])
@@ -133,7 +137,8 @@ class ContactAPITests(DevConsoleTestCase):
             response = self.client.patch(detail, {"read": True}, format="json")
             self.assertNotIn("revalidated", response.json())
             response = self.client.delete(detail)
-        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+            self.assertNotIn("revalidated", response.json())
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
         notify.assert_not_called()
 
     def test_contact_create_not_allowed_405(self):
@@ -160,12 +165,13 @@ class ContactAPITests(DevConsoleTestCase):
         detail = f"{CONTACTS}{older.pk}/"
         self.client.patch(detail, {"read": True}, format="json")
         self.client.delete(detail)
+        self.client.delete(detail)
         entries = list(AuditEntry.objects.all())
-        self.assertEqual(sorted(e.action for e in entries), ["delete", "update"])
+        self.assertEqual(sorted(e.action for e in entries), ["delete", "update", "update"])
         for entry in entries:
             for snap in (entry.before, entry.after):
                 if snap is not None:
-                    self.assertLessEqual(set(snap), {"id", "created", "read_at"})
+                    self.assertLessEqual(set(snap), KEPT)
         stored = json.dumps([[e.before, e.after] for e in entries])
         for detail_text in ("Older", "older@example.com", "First", "198.51.100.7"):
             with self.subTest(detail=detail_text):

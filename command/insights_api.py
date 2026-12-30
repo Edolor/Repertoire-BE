@@ -1,4 +1,8 @@
-"""Usage, health and the click heatmap."""
+"""The summary counts, usage, health and the click heatmap."""
+from datetime import timedelta
+
+from django.db.models import Count, Q
+from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -6,21 +10,48 @@ from rest_framework.views import APIView
 from analytics.heatmap import heatmap, pages
 from analytics.models import Click
 from analytics.views import clean_path
+from assistant.models import Message
+from contact.models import Contact
 
 from .base import ConsoleAPIView
-from .health import run_checks
+from .health import latest_status, run_checks, with_history
 from .usage import daily_usage
+
+
+REVIEW_DAYS = 30
+
+
+class SummaryView(ConsoleAPIView, APIView):
+    """What needs the owner's attention, for the sidebar badges and the
+    Overview. Every page load asks for it, so it only counts: health is
+    the last stored sample, and no check runs."""
+
+    def get(self, request):
+        in_bin = Q(deleted_at__isnull=False)
+        contacts = Contact.objects.aggregate(
+            unread=Count("pk", filter=Q(read_at__isnull=True, is_spam=False) & ~in_bin),
+            spam=Count("pk", filter=Q(is_spam=True) & ~in_bin),
+            bin=Count("pk", filter=in_bin),
+        )
+        recent = timezone.now() - timedelta(days=REVIEW_DAYS)
+        answers = Message.objects.filter(role="model").aggregate(
+            unreviewed=Count("pk", filter=Q(blocked_reason="", verdict="", created_at__gte=recent)),
+            # However old: a bad answer stays on the list until it is dealt with.
+            bad=Count("pk", filter=Q(verdict=Message.BAD)),
+        )
+        return Response({"contacts": contacts, "answers": answers, "health": latest_status()})
 
 
 class UsageView(ConsoleAPIView, APIView):
     """Chat tokens, estimated cost, refusals and rate-limit hits per UTC
-    day, newest first, with today's spend against the daily budget.
-    ?days= from 1 to 90, default 14."""
+    day, newest first, with today's spend against the daily budget and the
+    totals of the same number of days before. ?days= from 1 to 180,
+    default 14."""
 
     def get(self, request):
         raw = request.query_params.get("days", "14").strip()
-        if not raw.isdigit() or not 1 <= int(raw) <= 90:
-            raise ValidationError({"days": "Use a whole number from 1 to 90."})
+        if not raw.isdigit() or not 1 <= int(raw) <= 180:
+            raise ValidationError({"days": "Use a whole number from 1 to 180."})
         return Response(daily_usage(int(raw)))
 
 
@@ -28,10 +59,11 @@ class HealthView(ConsoleAPIView, APIView):
     """Whether the parts that fail quietly are fine: the database, the last
     deploy, the backup, the HTTPS certificates, the click purge, today's
     assistant budget, Phoenix and Umami. Each check is ok, warning or
-    failing with one sentence; "status" is the worst of them."""
+    failing with one sentence; "status" is the worst of them. Stored samples add
+    how long each has been that way, its last 30 days and the changes."""
 
     def get(self, request):
-        return Response(run_checks())
+        return Response(with_history(run_checks()))
 
 
 def _days(request, default=30):

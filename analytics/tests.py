@@ -140,6 +140,34 @@ class HeatmapAPITests(DevConsoleTestCase):
         self.assertIn([100, 900 - 900 % 8 + 4, 1], body["points"])
         self.assertEqual(body["targets"][0], {"target": "a", "clicks": 3})
 
+    def test_targets_add_up_to_every_click(self):
+        # Fourteen kinds, most clicked first: t0 has 15 clicks, t13 has 2.
+        Click.objects.bulk_create(
+            Click(path="/many", device="desktop", dx=0, y=0, target=f"t{i}")
+            for i in range(14) for _ in range(15 - i)
+        )
+        body = self.client.get("/command/heatmap/", {"path": "/many"}).json()
+        self.assertEqual(len(body["targets"]), 13)
+        self.assertEqual(body["targets"][0], {"target": "t0", "clicks": 15})
+        self.assertEqual(body["targets"][-1], {"target": "elsewhere", "clicks": 3 + 2})
+        self.assertEqual(sum(t["clicks"] for t in body["targets"]), body["total"])
+
+    def test_no_remainder_row_when_nothing_is_left_over(self):
+        body = self.client.get("/command/heatmap/", {"path": "/about"}).json()
+        self.assertEqual(body["targets"], [{"target": "a", "clicks": 3},
+                                           {"target": "button", "clicks": 1}])
+
+    def test_page_without_clicks(self):
+        body = self.client.get("/command/heatmap/", {"path": "/quiet"}).json()
+        self.assertEqual((body["total"], body["max_y"], body["points"], body["targets"]),
+                         (0, 0, [], []))
+
+    def test_clicks_without_a_known_element_are_other(self):
+        Click.objects.create(path="/plain", device="desktop", dx=0, y=0, target="")
+        Click.objects.create(path="/plain", device="desktop", dx=0, y=0, target="other")
+        body = self.client.get("/command/heatmap/", {"path": "/plain"}).json()
+        self.assertEqual(body["targets"], [{"target": "other", "clicks": 2}])
+
     def test_mobile_heatmap(self):
         body = self.client.get("/command/heatmap/", {"path": "/about", "device": "mobile"}).json()
         self.assertEqual((body["total"], body["reference_width"]), (1, 390))

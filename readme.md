@@ -192,10 +192,24 @@ itself. `scripts/start_new_container.sh` writes `DEPLOYED_AT` and
 `DEPLOY_REVISION` into `.env` on each deploy.
 
 ```env
-HEALTH_CERT_HOSTS=www.aghoghomena.com,api.aghoghomena.com
+HEALTH_CERT_HOSTS=               # comma separated; empty checks www, api, command, analytics and stats
+HEALTH_ALERT_EMAILS=false        # true mails the owner when a check starts or stops failing
 HEALTH_PHOENIX_URL=              # e.g. http://phoenix:6006/healthz; empty leaves the check out
 HEALTH_UMAMI_URL=https://stats.aghoghomena.com/api/heartbeat
 ```
+
+`python manage.py sample_health` stores each check's answer once an hour, so
+the page can show the last 30 days and since when something has been wrong.
+It keeps 90 days.
+
+### Contact messages
+
+`contact/spam.py` marks sales pitches (SEO, guest posts, traffic, domain
+renewals) as they arrive. They go to the console's spam box and get no
+automatic reply; the owner is still mailed about every message. A deleted
+message waits in the bin, and `python manage.py purge_contacts` deletes it for
+good after 30 days. `scripts/install_docker.sh` installs the nightly and hourly
+jobs.
 
 ### Site analytics
 

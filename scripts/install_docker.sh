@@ -74,3 +74,24 @@ PURGE_JOB="30 3 * * * docker exec app_backend_1 python manage.py purge_clicks >>
     (crontab -l ; echo "$PURGE_JOB") | crontab -
     echo "Click purge job has been added."
 )
+
+# Empty the contact bin the same way: messages binned over 30 days ago.
+PURGE_CONTACTS_LOG="$BASE_PATH/scripts/purge_contacts.log"
+PURGE_CONTACTS_JOB="40 3 * * * docker exec app_backend_1 python manage.py purge_contacts >> $PURGE_CONTACTS_LOG 2>&1"
+
+(crontab -l | grep -q "manage.py purge_contacts") && echo "Contact purge job already exists." || (
+    echo "Setting up the nightly contact purge..."
+    (crontab -l ; echo "$PURGE_CONTACTS_JOB") | crontab -
+    echo "Contact purge job has been added."
+)
+
+# Store the Health page's checks every hour, so the page can say since when
+# something has been wrong. The command deletes samples past 90 days itself.
+HEALTH_LOG="$BASE_PATH/scripts/sample_health.log"
+HEALTH_JOB="10 * * * * docker exec app_backend_1 python manage.py sample_health >> $HEALTH_LOG 2>&1"
+
+(crontab -l | grep -q "manage.py sample_health") && echo "Health sample job already exists." || (
+    echo "Setting up the hourly health sample..."
+    (crontab -l ; echo "$HEALTH_JOB") | crontab -
+    echo "Health sample job has been added."
+)

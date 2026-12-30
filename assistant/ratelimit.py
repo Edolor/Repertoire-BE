@@ -91,9 +91,11 @@ def note_rate_limited() -> None:
     cache.set(key, cache.get(key, 0) + 1, timeout=_LIMITED_KEEP)
 
 
-def rate_limited_on(day):
-    """Hits on that UTC date, 0 for a day with none, None once the count is
-    older than the cache keeps."""
-    if (datetime.now(timezone.utc).date() - day).days * 86400 >= _LIMITED_KEEP:
-        return None
-    return caches["assistant_budget"].get(_LIMITED_KEY.format(day=_day_number(day)), 0)
+def rate_limited_on(days) -> dict:
+    """{date: hits on that UTC date}. 0 for a day with none, None once the
+    count is older than the cache keeps."""
+    today = datetime.now(timezone.utc).date()
+    keys = {day: _LIMITED_KEY.format(day=_day_number(day)) for day in days
+            if (today - day).days * 86400 < _LIMITED_KEEP}
+    hits = caches["assistant_budget"].get_many(keys.values())
+    return {day: hits.get(keys[day], 0) if day in keys else None for day in days}

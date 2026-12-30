@@ -34,7 +34,7 @@ def contact_response(name, email):
 
     return True
 
-def personal_message(name, email, message):
+def personal_message(name, email, message, is_spam=False):
     """Sends a response to a saved email to myself"""
     subject = "You have a message!"
     email_from = settings.EMAIL_HOST_USER
@@ -46,8 +46,15 @@ def personal_message(name, email, message):
 
     Message: {}
 
-    An automated response has been sent out.
-    """.format(name, email, message)
+    {}
+    """.format(
+        name,
+        email,
+        message,
+        "This looks like spam, so no automated response was sent. It is in the console's spam box."
+        if is_spam
+        else "An automated response has been sent out.",
+    )
 
     send_mail(
         subject,

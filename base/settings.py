@@ -333,13 +333,20 @@ ANALYTICS_RETENTION_DAYS = int(os.getenv("ANALYTICS_RETENTION_DAYS", "90"))
 # appear in the page; it only says whether each one answered.
 HEALTH_CERT_HOSTS = [
     h.strip()
-    for h in os.getenv("HEALTH_CERT_HOSTS", "www.aghoghomena.com,api.aghoghomena.com").split(",")
+    for h in os.getenv(
+        "HEALTH_CERT_HOSTS",
+        "www.aghoghomena.com,api.aghoghomena.com,command.aghoghomena.com,"
+        "analytics.aghoghomena.com,stats.aghoghomena.com",
+    ).split(",")
     if h.strip()
 ]
 # Phoenix is not running, so it has no default and its check is left out.
 HEALTH_PHOENIX_URL = os.getenv("HEALTH_PHOENIX_URL", "")
 # Umami runs on its own server, so it is asked at its public address.
 HEALTH_UMAMI_URL = os.getenv("HEALTH_UMAMI_URL", "https://stats.aghoghomena.com/api/heartbeat")
+# Mail the owner (PERSONAL_EMAIL) when an hourly sample finds that a check
+# started or stopped failing.
+HEALTH_ALERT_EMAILS = os.getenv("HEALTH_ALERT_EMAILS", "false") == "true"
 # Written into .env by scripts/start_new_container.sh on every deploy.
 DEPLOYED_AT = os.getenv("DEPLOYED_AT", "")
 DEPLOY_REVISION = os.getenv("DEPLOY_REVISION", "")

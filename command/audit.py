@@ -22,9 +22,9 @@ def _plain(value):
 
 # Models whose snapshots keep only the listed fields. A contact message is
 # the visitor's own words and address: once deleted it must not live on in
-# the log, so only its id and timestamps are kept.
+# the log, so only its id, timestamps and which box it was in are kept.
 SNAPSHOT_FIELDS = {
-    "contact.contact": ["id", "created", "read_at"],
+    "contact.contact": ["id", "created", "read_at", "is_spam", "deleted_at"],
     # The curation switch is all the console changes; the chunk text and its
     # 768-number vector would only bloat the log.
     "assistant.document": ["id", "source_url", "is_embedded"],

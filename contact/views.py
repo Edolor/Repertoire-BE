@@ -4,6 +4,7 @@ from rest_framework.response import Response
 
 from .client_ip import client_ip
 from .serializers import CreateContactMSG
+from .spam import looks_like_spam
 from .throttling import ContactThrottle
 
 
@@ -19,7 +20,12 @@ class CreateMessage(GenericAPIView):
     def post(self, request):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        serializer.save(ip_address=client_ip(request))
+        # The answer is the same either way: a sender is not told they were
+        # taken for spam.
+        serializer.save(
+            ip_address=client_ip(request),
+            is_spam=looks_like_spam(**serializer.validated_data),
+        )
         data = {
             "success": True,
             "response": "Message created"

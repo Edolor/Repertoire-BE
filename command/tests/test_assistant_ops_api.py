@@ -1,10 +1,13 @@
 """Usage, document curation and re-ingest: the rest of the console's
 assistant pages."""
+import time
 from datetime import datetime, timedelta, timezone as dt_timezone
 from unittest import mock
 
 from django.core.cache import caches
+from django.db import connection
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework import status
 
@@ -107,8 +110,27 @@ class UsageTests(DevConsoleTestCase):
         self.assertEqual(days[0]["rate_limited"], 0)
         self.assertIsNone(days[-1]["rate_limited"])
 
+    def test_rate_limit_counts_land_on_their_own_day(self):
+        now = time.time()
+        for days_ago, hits in ((0, 1), (2, 3), (30, 2)):
+            with mock.patch("assistant.ratelimit.time.time", return_value=now - days_ago * 86400):
+                for _ in range(hits):
+                    ratelimit.note_rate_limited()
+        days = self.client.get(USAGE, {"days": 33}).json()["days"]
+        self.assertEqual([d["rate_limited"] for d in days],
+                         [1, 0, 3] + [0] * 27 + [2, None, None])
+
+    # Long enough that both periods have one before them to compare with.
+    @override_settings(ASSISTANT_RETENTION_DAYS=180)
+    def test_a_long_period_costs_the_same_as_a_short_one(self):
+        def queries(days):
+            with CaptureQueriesContext(connection) as captured:
+                self.client.get(USAGE, {"days": days})
+            return len(captured)
+        self.assertEqual(queries(40), queries(1))
+
     def test_bad_days_is_400(self):
-        for value in ("0", "91", "seven", "-1"):
+        for value in ("0", "181", "seven", "-1"):
             response = self.client.get(USAGE, {"days": value})
             self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, value)
 
@@ -200,13 +222,13 @@ class DocumentTests(DevConsoleTestCase):
         self.assertEqual(Document.objects.count(), 4)
 
 
-def fake_ingest(name, *args, stdout, stderr):
+def fake_ingest(name, *args, stdout, stderr, **options):
     assert name == "ingest_site"
     stdout.write("collected 3 chunk(s)\n")
     stdout.write(f"done dry={'--dry-run' in args}\n")
 
 
-def failing_ingest(name, *args, stdout, stderr):
+def failing_ingest(name, *args, stdout, stderr, **options):
     stdout.write("collected 0 chunk(s)\n")
     raise RuntimeError("sitemap answered 503")
 
@@ -265,7 +287,7 @@ class IngestRunTests(DevConsoleTestCase):
         self.assertIn("server restarted", old.output)
 
     def test_output_is_cut_to_its_end(self):
-        def noisy(name, *args, stdout, stderr):
+        def noisy(name, *args, stdout, stderr, **options):
             stdout.write("x" * (ingest.OUTPUT_LIMIT + 50) + "END")
 
         self.start(command=noisy)
