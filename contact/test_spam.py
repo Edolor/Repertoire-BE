@@ -335,6 +335,56 @@ class SpamRuleTests(SimpleTestCase):
             self.assertLess(time.monotonic() - started, 0.5, piece)
 
 
+class FrequentKindsTests(SimpleTestCase):
+    """The three kinds the form gets most, and honest messages close to them."""
+
+    SPAM = [
+        "Our platform puts your company at the top of search results almost instantly, with no "
+        "waiting. Can I walk you through it?",
+        "We can place your brand above competitors within 24 hours. Would you like a sample?",
+        "Imagine your business appearing first whenever customers search. We launch it within a day.",
+        "When people look for what you offer, your brand should show up first. We make that happen "
+        "within a day.",
+        "We put you directly in front of people already searching for what you sell. You select the "
+        "keywords.",
+        "Let me show how you can get guaranteed clicks to your website without SEO and without Pay "
+        "Per Click, in less than 48 hours.",
+        "We can increase targeted visitor's to your website so it is on Google's first page. Send "
+        "your WhatsApp number.",
+        "QwRtbXzLpKvNmTyHs",
+        "ABCDqwzRTYPLKMNbv",
+        'Saw "seperate" on your site; could be a typo. You might check with spellbeacon.example.',
+    ]
+    HONEST = [
+        "I found your site at the top of Google search results for agent evals. We build tools like "
+        "that. Would you be interested in a chat?",
+        "Our business never shows up in search results. Can you help us get to the top of Google? "
+        "We launch in 24 hours.",
+        "We are searching for what you offer: an AI engineer. Can I show you how our team works?",
+        "You put BM25 above dense retrieval in your search results. We get the opposite with "
+        "keywords. Why?",
+        "I work on search at a bank. We put our own results above competitors in internal search "
+        "pages, using keywords. How would you evaluate that?",
+        "I'm planning to join your university for an MSc and would love to hear about funding.",
+        "There is a typo on your site: teh. My spell checker found it.",
+        "Building agent for banking",
+        "Do you have any use for a freelance writer? I have a decade of experience.",
+        "AghoghomenaAkasukpe",
+        "Congratulations",
+        "INTERNATIONALIZATION",
+    ]
+
+    def test_frequent_kinds_are_spam(self):
+        for message in self.SPAM:
+            with self.subTest(message=message[:40]):
+                self.assertTrue(looks_like_spam("Ada", "ada@example.com", message))
+
+    def test_honest_messages_close_to_them_are_not(self):
+        for message in self.HONEST:
+            with self.subTest(message=message[:40]):
+                self.assertFalse(looks_like_spam("Ada", "ada@example.com", message))
+
+
 class FormScoringTests(TestCase):
     def setUp(self):
         cache.clear()

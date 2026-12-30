@@ -6,6 +6,10 @@ both names one of those and pitches it to the reader, and even then needs
 more signs to reach the limit. A real enquiry marked as spam is far worse
 than spam in the inbox, so signs that somebody is asking for work, hiring or
 studying count against it.
+
+Three kinds the form gets again and again have a rule each: a promise to put
+the reader first in search results, random letters, and the "typo" that
+advertises a spell checker.
 """
 import re
 import unicodedata
@@ -103,10 +107,58 @@ _WORK_OR_STUDY = _any(
 )
 
 
+# "We put your brand at the top of search results within 24 hours", in all its
+# wordings. The sender has to promise it: "I found your site at the top of
+# Google" is how honest messages start.
+_FIRST = (r"(?:top of (?:[\w']+ ){0,3}(?:search|google|results)|top position in search|on top of search"
+          r"|above (?:the |your )?compet\w+|(?:major )?search (?:results|pages)|show(?:ing)? up (?:first|front)"
+          r"|(?:already )?searching for (?:what|your)|specific keyword|seen (?:first|online)|targeted (?:traffic|visitors)"
+          r"|clicks to your|google(?:'s)? first page)")
+_PLACEMENT = _any(
+    r"\b(?:we|i|you can|our (?:\w+ )?(?:system|platform|technology))\b[^.!?\n]{0,50}"
+    r"\b(?:plac|put|position|get|help|driv|allow|solve|increase|guarantee)\w*\b[^.!?\n]{0,110}" + _FIRST,
+    r"\bimagine (?:your (?:brand|business|company|web ?site)|showing up) [^.!?\n]{0,40}(?:first|top)\b",
+    r"\byour (?:brand|business|company|web ?site) (?:should show up first|will (?:\w+ )?appear at the top)\b",
+)
+_PLACEMENT_FOR_YOU = _any(
+    r"\byour (?:\w+ )?(?:company|business|brand|web ?site|site|industry|services?|keywords)\b",
+    r"\b(?:businesses|brands|companies)\b", r"\bwhat you (?:sell|offer)\b",
+)
+_PLACEMENT_CLOSE = _any(
+    r"\b24 hours\b", r"\b48 hours\b", r"\bwithin a day\b", r"\binstant(?:ly)?\b", r"\btomorrow\b",
+    r"\bkeywords\b", r"\bsetup is\b", r"\bwalk you through\b", r"\bshow you how\b", r"\bwhats ?app\b",
+    r"\bwithout (?:seo|ppc|pay per click)\b",
+)
+_TYPO_AD = re.compile(r"\bon your (?:web ?)?site\b.{0,120}\bspell\w*\.[a-z]{2,}\b", re.IGNORECASE | re.DOTALL)
+
+
+def _is_random_letters(text):
+    """One long word in mixed case that is no name: "WZOGdhvLGYWPXSMHzq"."""
+    word = text.strip()
+    if not re.fullmatch(r"[A-Za-z]{14,60}", word):
+        return False
+    changes = sum(a.isupper() != b.isupper() for a, b in zip(word, word[1:]))
+    capitals = sum(c.isupper() for c in word)
+    return changes >= 5 or 6 <= capitals < len(word)
+
+
+def _is_placement(text):
+    return bool(
+        _PLACEMENT.search(text)
+        and _PLACEMENT_FOR_YOU.search(text)
+        and _PLACEMENT_CLOSE.search(text)
+        and not _ASKING.search(text)
+        and not _WORK_OR_STUDY.search(text)
+    )
+
+
+
 def looks_like_spam(name, email, message):
     # The name and address are not scored: "marketing" in an address says
     # where somebody works, and "Seo" is a surname.
     text = unicodedata.normalize("NFKC", message).replace("\u2019", "'")
+    if _is_random_letters(text) or _TYPO_AD.search(text) or _is_placement(text):
+        return True
 
     topics = sum(1 for topic in _TOPICS if topic.search(text))
     # Writing about SEO, or working in it, is not selling it.
