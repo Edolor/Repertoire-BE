@@ -11,7 +11,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient, APITransactionTestCase
 
 from about.models import Experience, Honour
-from assistant.models import Document
+from assistant.models import Conversation, Document, Message
 from command.models import AuditEntry, IngestRun
 from contact.models import Contact
 
@@ -161,6 +161,49 @@ class ListTests(ActivityTestCase):
         self.assertEqual((review["title"], run["title"]), ("Answer review", "Re-ingest"))
         self.assertEqual({review["can_restore"], run["can_restore"]}, {False})
 
+    def answer(self, *questions, **fields):
+        """An answer to the last of these questions, and its review's entry."""
+        conversation = Conversation.objects.create()
+        for question in questions:
+            Message.objects.create(conversation=conversation, role="user", content=question)
+        message = Message.objects.create(
+            conversation=conversation, role="model", content="An answer", **fields)
+        entry("assistant.message", message.pk, before={"verdict": ""}, after={"verdict": "bad"})
+        return message
+
+    def test_an_answer_review_leads_to_its_conversation(self):
+        # Without a verdict: it was taken back after this review.
+        message = self.answer("Who is Mena?", "And where?")
+        Message.objects.create(
+            conversation=message.conversation, role="user", content="A later one")
+        [row] = self.page("?model=assistant.message")["results"]
+        self.assertEqual(row["conversation"], str(message.conversation_id))
+        self.assertEqual(row["question"], "And where?")
+        # Shown, never stored.
+        self.assertNotIn("And where?", json.dumps(AuditEntry.objects.get().after))
+
+    def test_a_long_question_is_cut(self):
+        self.answer("word " * 100)
+        self.answer("w" * 140)
+        exact, long = (row["question"] for row in self.page()["results"])
+        self.assertEqual(exact, "w" * 140)
+        self.assertEqual(len(long), 140)
+        self.assertTrue(long.startswith("word word") and long.endswith("\u2026"))
+
+    def test_a_review_whose_answer_or_question_is_gone(self):
+        lone = self.answer()
+        self.answer("Who is Mena?").conversation.delete()
+        gone, kept = self.page()["results"]
+        self.assertEqual((gone["conversation"], gone["question"]), (None, ""))
+        self.assertEqual((kept["conversation"], kept["question"]), (str(lone.conversation_id), ""))
+
+    def test_only_answer_reviews_have_a_conversation(self):
+        for model in ("about.experience", "contact.contact", "assistant.document"):
+            entry(model)
+        for row in self.page()["results"]:
+            self.assertNotIn("conversation", row)
+            self.assertNotIn("question", row)
+
     def test_filters(self):
         entry(object_id=5)
         entry(object_id=6)
@@ -221,6 +264,13 @@ class ListTests(ActivityTestCase):
                   after={"is_embedded": False})
         with self.assertNumQueries(3):  # the owner, the entries, their documents
             self.page()
+
+    def test_answer_reviews_cost_one_query_more_however_many(self):
+        for count in (1, 30):
+            for i in range(count):
+                self.answer(f"Question {i}")
+            with self.assertNumQueries(3):  # the owner, the entries, their answers
+                self.page()
 
 
 class RestoreTests(ActivityTestCase):

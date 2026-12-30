@@ -115,11 +115,8 @@ def _one_of(*options):
     )
 
 
-class ConversationFilterSerializer(serializers.Serializer):
-    q = serializers.CharField(allow_blank=True, default="")
-    outcome = _one_of(*OUTCOMES)
-    review = _one_of("unreviewed", Message.GOOD, Message.BAD)
-    # Whose midnight since and until mean.
+class TimeZoneFilterSerializer(serializers.Serializer):
+    # Whose midnight a day starts at.
     tz = serializers.CharField(allow_blank=True, default="")
 
     def validate_tz(self, name):
@@ -128,6 +125,12 @@ class ConversationFilterSerializer(serializers.Serializer):
         except (KeyError, ValueError, OSError):
             # OSError: a folder of zones ("America"), or a name too long.
             raise serializers.ValidationError("Use a time zone like America/Toronto.")
+
+
+class ConversationFilterSerializer(TimeZoneFilterSerializer):
+    q = serializers.CharField(allow_blank=True, default="")
+    outcome = _one_of(*OUTCOMES)
+    review = _one_of("unreviewed", Message.GOOD, Message.BAD)
 
 
 class ConversationSerializer(serializers.Serializer):

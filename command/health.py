@@ -26,10 +26,11 @@ from django.core.cache import cache
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.db.models import F, Value, Window
-from django.db.models.functions import Lag, TruncDate
+from django.db.models.functions import Lag
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
+from .days import day_number, day_start, last_days
 from .models import Heartbeat, HealthSample
 from .usage import budget_today
 
@@ -341,33 +342,59 @@ def _status_starts():
     )
 
 
-def _worst_by_day(first) -> dict:
-    """{(check id, UTC date): worst status sampled that day}"""
-    start = datetime.combine(first, datetime.min.time(), tzinfo=dt_timezone.utc)
+def _worse(one, other):
+    return max(one, other, key=_RANK.__getitem__)
+
+
+def _worst_by_day(days, zone) -> dict:
+    """{(check id, date): worst status sampled that day}"""
     rows = (
         _samples()
-        .filter(at__gte=start)
-        .annotate(day=TruncDate("at", tzinfo=dt_timezone.utc))
+        .filter(at__gte=day_start(days[0], zone))
+        .annotate(day=day_number("at", days, zone))
         .values_list("name", "day", "status")
         .distinct()
     )
     worst = {}
-    for name, day, status in rows:
-        worst[name, day] = max(worst.get((name, day), OK), status, key=_RANK.__getitem__)
+    for name, number, status in rows:
+        key = name, days[number - 1]
+        worst[key] = _worse(worst.get(key, OK), status)
     return worst
 
 
-def with_history(body: dict, now=None) -> dict:
+def _mark_last_days(worst, starts, zone):
+    """Count each status towards the day it ended on as well. It lasts until
+    the sample that shows another one, which can be the first of a new day.
+    A day with no sample of its own stays not recorded."""
+    ended = {}
+    for start in starts:  # newest first
+        name = start["name"]
+        end = ended.get(name)
+        ended[name] = start["at"]
+        if end is None:
+            continue
+        # One that ended at midnight did not reach the new day.
+        key = name, (end - timedelta.resolution).astimezone(zone).date()
+        if key in worst:
+            worst[key] = _worse(worst[key], start["status"])
+
+
+def with_history(body: dict, now=None, zone=None) -> dict:
     """run_checks()'s answer plus what the samples say: since when each check
-    has its status, its last 30 days, and the latest changes."""
+    has its status, its last 30 days, and the latest changes.
+
+    With a zone the days are that zone's, and a day is marked by every status
+    it saw, also one left over from the day before. Without, they are UTC
+    days and only the samples taken on a day count."""
     now = now or timezone.now()
-    first = now.astimezone(dt_timezone.utc).date() - timedelta(days=HISTORY_DAYS - 1)
-    days = [first + timedelta(days=n) for n in range(HISTORY_DAYS)]
+    days = last_days(HISTORY_DAYS, zone or dt_timezone.utc, now)
     starts = _status_starts()
     current = {}
     for start in starts:
         current.setdefault(start["name"], start)
-    worst = _worst_by_day(first)
+    worst = _worst_by_day(days, zone or dt_timezone.utc)
+    if zone:
+        _mark_last_days(worst, starts, zone)
     labels = {check_id: label for check_id, label, *_ in CHECKS}
 
     def since(check):

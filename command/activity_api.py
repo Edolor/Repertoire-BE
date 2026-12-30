@@ -5,20 +5,23 @@ from django.apps import apps
 from django.db import connection, transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
+from django.utils.text import Truncator
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from assistant.models import Document
+from assistant.models import Document, Message
 
 from .audit import SNAPSHOT_FIELDS, record, snapshot
 from .base import ConsoleAPIView
+from .conversations import with_question
 from .models import AuditEntry
 from .revalidate import notify_about_changed
 from .serializers import AuditFilterSerializer
 
 PAGE_SIZE = 50
+QUESTION_LENGTH = 140
 
 # Which part of the console each logged model belongs to.
 AREAS = {
@@ -119,6 +122,23 @@ def _documents_in(entries):
             Document.objects.filter(pk__in=ids).values_list("pk", "title")}
 
 
+def _answers_in(entries):
+    """{id: what to show} of the answers whose review these entries are about.
+    Read from the conversation each time: the log itself keeps nothing the
+    visitor typed, so once the conversation is gone so is this."""
+    ids = {e.object_id for e in entries if e.model == "assistant.message"}
+    if not ids:
+        return {}
+    answers = with_question(Message.objects.filter(pk__in=ids))
+    return {
+        str(pk): {
+            "conversation": str(conversation),
+            "question": Truncator(question or "").chars(QUESTION_LENGTH),
+        }
+        for pk, conversation, question in answers.values_list("pk", "conversation_id", "question")
+    }
+
+
 class AuditView(ConsoleAPIView, APIView):
     """GET: the log, newest first, a page at a time. ?area= picks one part of
     the console, ?model= and ?object_id= one row, ?before= the next page."""
@@ -149,9 +169,9 @@ class AuditView(ConsoleAPIView, APIView):
 
         entries = list(rows.order_by("-at", "-pk")[: PAGE_SIZE + 1])
         more, entries = len(entries) > PAGE_SIZE, entries[:PAGE_SIZE]
-        documents = _documents_in(entries)
+        documents, answers = _documents_in(entries), _answers_in(entries)
         return Response({
-            "results": [self._row(entry, documents) for entry in entries],
+            "results": [self._row(entry, documents, answers) for entry in entries],
             "next": str(entries[-1].pk) if more else None,
         })
 
@@ -163,9 +183,9 @@ class AuditView(ConsoleAPIView, APIView):
         except (ValueError, AuditEntry.DoesNotExist):
             raise ValidationError({"before": "Use the next value of the page before."})
 
-    def _row(self, entry, documents):
+    def _row(self, entry, documents, answers):
         why_not = _why_not(entry, documents)
-        return {
+        row = {
             "id": entry.pk,
             "at": entry.at,
             "actor_email": entry.actor_email,
@@ -178,6 +198,9 @@ class AuditView(ConsoleAPIView, APIView):
             "can_restore": not why_not,
             "why_not": why_not,
         }
+        if entry.model == "assistant.message":
+            row |= answers.get(entry.object_id, {"conversation": None, "question": ""})
+        return row
 
 
 class AuditRestoreView(ConsoleAPIView, APIView):

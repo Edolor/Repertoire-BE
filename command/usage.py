@@ -1,5 +1,10 @@
 """Daily usage for the console: chat tokens, estimated cost, refusals and
-rate-limit hits, by UTC day (the day the token budget resets on).
+rate-limit hits, by day in the owner's time zone (UTC unless told).
+
+Two numbers stay on UTC days whatever the zone. The token budget resets at
+midnight UTC, so `spent_today` counts from there. Rate-limit hits are only
+kept as one count per UTC day, so each day shows the count of the UTC day
+with the same date.
 
 The daily rows and their cost cover the answers only. `spent_today` also
 counts the check and the follow-up rewrite before each answer, and an estimate
@@ -9,12 +14,12 @@ from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.conf import settings
 from django.db.models import Count, Q, Sum
-from django.db.models.functions import TruncDate
 
 from assistant import ratelimit
 from assistant.models import Message
 
 from .conversations import NOT_REFUSALS
+from .days import day_number, day_start, last_days
 
 
 def _cost(input_tokens: int, output_tokens: int) -> float:
@@ -49,6 +54,7 @@ def _counts() -> dict:
 def _previous(start: datetime, days: int) -> dict | None:
     """Totals for the days just before start. None once the purge has
     reached into them: half a period would read as a sudden rise."""
+    # Moves the date and keeps the clock at midnight in start's own zone.
     first = start - timedelta(days=days)
     kept_since = datetime.now(dt_timezone.utc) - timedelta(days=settings.ASSISTANT_RETENTION_DAYS)
     if first < kept_since:
@@ -60,23 +66,21 @@ def _previous(start: datetime, days: int) -> dict | None:
     }
 
 
-def daily_usage(days: int) -> dict:
-    today = datetime.now(dt_timezone.utc).date()
-    first = today - timedelta(days=days - 1)
-    start = datetime.combine(first, datetime.min.time(), tzinfo=dt_timezone.utc)
+def daily_usage(days: int, zone=dt_timezone.utc) -> dict:
+    dates = last_days(days, zone, datetime.now(dt_timezone.utc))
+    start = day_start(dates[0], zone)
 
     rows = (
         Message.objects.filter(created_at__gte=start)
-        .annotate(day=TruncDate("created_at", tzinfo=dt_timezone.utc))
+        .annotate(day=day_number("created_at", dates, zone))
         .values("day")
         .annotate(conversations=Count("conversation", distinct=True), **_counts())
     )
-    by_day = {row["day"]: row for row in rows}
-    dates = [today - timedelta(days=offset) for offset in range(days)]
+    by_day = {dates[row["day"] - 1]: row for row in rows}
     rate_limited = ratelimit.rate_limited_on(dates)
 
     out = []
-    for day in dates:
+    for day in reversed(dates):
         row = by_day.get(day, {})
         tin = row.get("input_tokens", 0)
         tout = row.get("output_tokens", 0)

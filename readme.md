@@ -200,7 +200,10 @@ HEALTH_UMAMI_URL=https://stats.aghoghomena.com/api/heartbeat
 
 `python manage.py sample_health` stores each check's answer once an hour, so
 the page can show the last 30 days and since when something has been wrong.
-It keeps 90 days.
+It keeps 90 days. Add `?tz=America/Toronto` for days in that time zone instead
+of UTC, each marked with the worst status it saw, even one left over from the
+evening before. A day with no sample stays `none`. `GET /command/usage/` takes
+the same `tz`; its token budget and rate-limit counts stay on UTC days.
 
 ### Contact messages
 

@@ -135,9 +135,9 @@ def older_than(conversations, cursor):
     )
 
 
-def reviewed_answers():
-    """Answers with a verdict, newest first, each with the question it
-    replied to: the last one before it that no guard refused."""
+def with_question(answers):
+    """Each answer with the question it replied to: the last one before it
+    that no guard refused."""
     question = (
         Message.objects.filter(
             conversation=OuterRef("conversation"), role="user", blocked_reason=""
@@ -148,12 +148,13 @@ def reviewed_answers():
         )
         .order_by("-created_at", "-id")
     )
-    return (
-        Message.objects.filter(role="model")
-        .exclude(verdict="")
-        .annotate(
-            question=Subquery(question.values("content")[:1]),
-            asked_at=Subquery(question.values("created_at")[:1]),
-        )
-        .order_by("-created_at", "-id")
+    return answers.annotate(
+        question=Subquery(question.values("content")[:1]),
+        asked_at=Subquery(question.values("created_at")[:1]),
     )
+
+
+def reviewed_answers():
+    """Answers with a verdict, newest first, each with its question."""
+    answers = Message.objects.filter(role="model").exclude(verdict="")
+    return with_question(answers).order_by("-created_at", "-id")
