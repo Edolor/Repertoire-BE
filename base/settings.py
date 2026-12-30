@@ -333,10 +333,10 @@ ANALYTICS_RETENTION_DAYS = int(os.getenv("ANALYTICS_RETENTION_DAYS", "90"))
 # appear in the page; it only says whether each one answered.
 HEALTH_CERT_HOSTS = [
     h.strip()
-    for h in os.getenv(
-        "HEALTH_CERT_HOSTS",
-        "www.aghoghomena.com,api.aghoghomena.com,command.aghoghomena.com,"
-        "analytics.aghoghomena.com,stats.aghoghomena.com",
+    for h in (
+        os.getenv("HEALTH_CERT_HOSTS")
+        or "www.aghoghomena.com,api.aghoghomena.com,command.aghoghomena.com,"
+        "analytics.aghoghomena.com,stats.aghoghomena.com"
     ).split(",")
     if h.strip()
 ]
