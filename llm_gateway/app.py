@@ -43,7 +43,7 @@ from providers import PROVIDERS, Usage
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("llm-gateway")
 
-PROVIDER = os.environ.get("ASSISTANT_PROVIDER", "") or "gemini"
+PROVIDER = os.environ.get("ASSISTANT_PROVIDER", "").strip().lower() or "gemini"
 PORT = int(os.environ.get("GATEWAY_PORT", "8800"))
 RETRIES = int(os.environ.get("GATEWAY_RETRIES", "3"))
 
@@ -55,7 +55,9 @@ def _load_provider():
         log.error("unknown ASSISTANT_PROVIDER %r", PROVIDER)
         return None
     cls, key_name = PROVIDERS[PROVIDER]
-    key = os.environ.get(key_name, "")
+    # A stray space or newline makes an illegal header, and the error for
+    # that quotes the whole key into the log.
+    key = os.environ.get(key_name, "").strip()
     return cls(api_key=key) if key else None
 
 
@@ -64,11 +66,15 @@ _provider = _load_provider()
 
 def _is_transient(exc: Exception) -> bool:
     # Google puts the HTTP status in `code`; OpenAI puts it in
-    # `status_code` and uses `code` for a word such as "insufficient_quota".
-    codes = (getattr(exc, "code", None), getattr(exc, "status_code", None))
-    if "insufficient_quota" in codes:
-        return False  # out of credit: trying again cannot help
-    if any(c in (429, 500, 503) for c in codes):
+    # `status_code` and uses `code` for a word.
+    code, status = getattr(exc, "code", None), getattr(exc, "status_code", None)
+    # Out of credit or over a spend limit is a 429 too, but trying again
+    # cannot help until someone changes the account.
+    if getattr(exc, "type", None) == "insufficient_quota" or str(code).endswith(
+        ("insufficient_quota", "credit_balance_exhausted", "spend_limit_exceeded", "usage_limit_exceeded")
+    ):
+        return False
+    if any(c in (429, 500, 503) for c in (code, status)):
         return True
     s = str(exc).upper()
     return "UNAVAILABLE" in s or "RESOURCE_EXHAUSTED" in s or "503" in s

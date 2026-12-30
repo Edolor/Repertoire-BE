@@ -16,7 +16,7 @@ from types import SimpleNamespace as NS
 from unittest import mock
 
 import app
-from providers import OpenAIProvider, Usage
+from providers import GeminiProvider, OpenAIProvider, Usage
 
 
 def _chunk(text=None, usage=None):
@@ -72,6 +72,69 @@ class OpenAIProviderTests(unittest.TestCase):
         )
 
 
+class GeminiProviderTests(unittest.TestCase):
+    def setUp(self):
+        self.provider = GeminiProvider(api_key="test")
+        self.sdk = self.provider._client = mock.Mock()
+
+    def test_stream_sends_the_chat_in_gemini_form(self):
+        self.sdk.models.generate_content_stream.return_value = [
+            NS(text="Hel", usage_metadata=None),
+            NS(text=None, usage_metadata=None),
+            NS(text="lo", usage_metadata=NS(prompt_token_count=12, candidates_token_count=2)),
+        ]
+        body = {
+            "model": "gemini-2.5-flash-lite",
+            "system_prompt": "Rules",
+            "temperature": 0.0,
+            "max_tokens": 8,
+            "messages": [{"role": "model", "content": "b"}, {"role": "user", "content": "c"}],
+        }
+        self.assertEqual(list(self.provider.stream(body)), ["Hel", "lo", Usage(12, 2)])
+        sent = self.sdk.models.generate_content_stream.call_args.kwargs
+        self.assertEqual(
+            sent["contents"],
+            [{"role": "model", "parts": [{"text": "b"}]}, {"role": "user", "parts": [{"text": "c"}]}],
+        )
+        self.assertEqual(sent["config"].system_instruction, "Rules")
+        self.assertEqual(sent["config"].max_output_tokens, 8)
+        self.assertEqual(sent["config"].temperature, 0.0)
+
+    def test_empty_stream_still_ends_with_usage(self):
+        self.sdk.models.generate_content_stream.return_value = []
+        self.assertEqual(list(self.provider.stream({"model": "m"})), [Usage(None, None)])
+
+    def test_embed_tells_documents_from_queries(self):
+        self.sdk.models.embed_content.return_value = NS(embeddings=[NS(values=[0.1])])
+        body = {"model": "m", "text": "t", "title": "Page", "output_dim": 768}
+        self.assertEqual(self.provider.embed({**body, "task_type": "RETRIEVAL_DOCUMENT"}), [0.1])
+        doc = self.sdk.models.embed_content.call_args.kwargs["config"]
+        self.assertEqual((doc.output_dimensionality, doc.title), (768, "Page"))
+        self.provider.embed({**body, "task_type": "RETRIEVAL_QUERY"})
+        query = self.sdk.models.embed_content.call_args.kwargs["config"]
+        self.assertEqual((query.task_type, query.title), ("RETRIEVAL_QUERY", None))
+
+
+class RetryTests(unittest.TestCase):
+    def test_a_stream_that_fails_on_its_first_piece_is_started_again(self):
+        busy = Exception("busy")
+        busy.status_code = 503
+        starts = iter([busy, ["ok", Usage(1, 1)]])
+
+        def stream(body):
+            pieces = next(starts)
+            if isinstance(pieces, Exception):
+                raise pieces
+            yield from pieces
+
+        def start():
+            it = stream({})
+            return it, next(it)
+
+        with mock.patch.object(app.time, "sleep"):
+            self.assertEqual(app._with_retry(start)[1], "ok")
+
+
 class TransientTests(unittest.TestCase):
     def _error(self, **attrs):
         exc = Exception("boom")
@@ -89,9 +152,15 @@ class TransientTests(unittest.TestCase):
         )
 
     def test_no_credit_left_is_not_retried(self):
-        self.assertFalse(
-            app._is_transient(self._error(code="insufficient_quota", status_code=429))
-        )
+        for attrs in (
+            {"type": "insufficient_quota"},
+            {"code": "insufficient_quota"},
+            {"code": "credit_balance_exhausted"},
+            {"code": "project_spend_limit_exceeded"},
+            {"code": "organization_usage_limit_exceeded"},
+        ):
+            self.assertFalse(app._is_transient(self._error(status_code=429, **attrs)), attrs)
+        self.assertTrue(app._is_transient(self._error(code="slow_down", status_code=429)))
 
 
 class LoadProviderTests(unittest.TestCase):
@@ -108,6 +177,10 @@ class LoadProviderTests(unittest.TestCase):
     def test_missing_key_or_unknown_name_is_none(self):
         self.assertIsNone(self._load("openai", GOOGLE_API_KEY="k"))
         self.assertIsNone(self._load("opanai", OPENAI_API_KEY="k"))
+
+    def test_stray_whitespace_never_reaches_the_sdk(self):
+        self.assertEqual(self._load("openai", OPENAI_API_KEY=" k\n")._client.api_key, "k")
+        self.assertIsNone(self._load("openai", OPENAI_API_KEY=" "))
 
 
 class WireFormatTests(unittest.TestCase):
