@@ -156,8 +156,9 @@ SITE_REVALIDATE_SECRET=a-long-random-string
 # Local development only: honoured only when DEBUG=true.
 COMMAND_DEV_EMAIL=
 # Dollars per million chat tokens, for the usage page's cost estimate.
-ASSISTANT_PRICE_INPUT_PER_MTOK=0.10
-ASSISTANT_PRICE_OUTPUT_PER_MTOK=0.40
+# Left out, each provider's list prices are used.
+# ASSISTANT_PRICE_INPUT_PER_MTOK=0.10
+# ASSISTANT_PRICE_OUTPUT_PER_MTOK=0.40
 ```
 
 The staff user is the account whose email signs in to Access. Create it
@@ -244,7 +245,13 @@ Load site content with `python manage.py ingest_site` (add `--dry-run` to see wh
 
 Everything is fetched before anything is written. If any source cannot be read, the command changes nothing and exits non-zero. Chunks from sources that no longer produce them are deleted on a full run and listed on a dry run.
 
-After changing the provider or the embedding model, run `python manage.py ingest_site --reembed`. A normal run skips unchanged chunks, and vectors from two models cannot be compared: search would keep working but return poor matches, with no error.
+Vectors from two embedding models cannot be compared, and a normal run (the console's included) skips unchanged chunks, so after a change search would keep working but return poor matches, with no error. To change the provider or the embedding model once content is loaded:
+
+1. Set `ASSISTANT_ENABLED=false`, the new `ASSISTANT_PROVIDER` and its key. Remove any `ASSISTANT_MODEL_*` and `ASSISTANT_PRICE_*` lines, which would override the new provider's defaults.
+2. Recreate the containers, then run `python manage.py ingest_site --reembed`. If it stops part way, run it again.
+3. Set `ASSISTANT_ENABLED=true`.
+
+Going back works the same way. Do it before reverting to a version without `--reembed`.
 
 Check the configured models with `python manage.py assistant_models`, and remove old conversations with `python manage.py purge_conversations`.
 

@@ -227,9 +227,9 @@ ASSISTANT_LLM = os.getenv("ASSISTANT_LLM", "")
 # Which provider the gateway calls: "gemini" or "openai". The gateway reads
 # the same variable. Vectors from different embedding models cannot be
 # compared, so after a switch run `manage.py ingest_site --reembed`.
-ASSISTANT_PROVIDER = os.getenv("ASSISTANT_PROVIDER", "") or "gemini"
-GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+ASSISTANT_PROVIDER = os.getenv("ASSISTANT_PROVIDER", "").strip().lower() or "gemini"
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "").strip()
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 # The chosen provider's key; empty for an unknown provider, so a typo turns
 # the assistant off and leaves the rest of the API running.
 ASSISTANT_API_KEY = {"gemini": GOOGLE_API_KEY, "openai": OPENAI_API_KEY}.get(
@@ -255,9 +255,9 @@ _ASSISTANT_MODELS = {
 _CHAT, _EMBED, _PRICE_IN, _PRICE_OUT = _ASSISTANT_MODELS.get(
     ASSISTANT_PROVIDER, _ASSISTANT_MODELS["gemini"]
 )
-ASSISTANT_MODEL_CHAT = os.getenv("ASSISTANT_MODEL_CHAT", _CHAT)
-ASSISTANT_MODEL_CLASSIFIER = os.getenv("ASSISTANT_MODEL_CLASSIFIER", _CHAT)
-ASSISTANT_MODEL_EMBED = os.getenv("ASSISTANT_MODEL_EMBED", _EMBED)
+ASSISTANT_MODEL_CHAT = os.getenv("ASSISTANT_MODEL_CHAT") or _CHAT
+ASSISTANT_MODEL_CLASSIFIER = os.getenv("ASSISTANT_MODEL_CLASSIFIER") or _CHAT
+ASSISTANT_MODEL_EMBED = os.getenv("ASSISTANT_MODEL_EMBED") or _EMBED
 # Must match the pgvector column width (assistant.models.EMBED_DIM). The
 # `assistant_models` command fails loudly if the live model disagrees.
 ASSISTANT_EMBED_DIM = int(os.getenv("ASSISTANT_EMBED_DIM", "768"))
@@ -288,8 +288,8 @@ ASSISTANT_SCRUB_TERMS = [t.strip() for t in os.getenv("ASSISTANT_SCRUB_TERMS", "
 ASSISTANT_SCRUB_REPLACEMENT = os.getenv("ASSISTANT_SCRUB_REPLACEMENT", "the agentic desktop app")
 # Dollars per million chat tokens, for the console's cost estimate only.
 # Defaults: the provider's list prices, in _ASSISTANT_MODELS above.
-ASSISTANT_PRICE_INPUT_PER_MTOK = float(os.getenv("ASSISTANT_PRICE_INPUT_PER_MTOK", _PRICE_IN))
-ASSISTANT_PRICE_OUTPUT_PER_MTOK = float(os.getenv("ASSISTANT_PRICE_OUTPUT_PER_MTOK", _PRICE_OUT))
+ASSISTANT_PRICE_INPUT_PER_MTOK = float(os.getenv("ASSISTANT_PRICE_INPUT_PER_MTOK") or _PRICE_IN)
+ASSISTANT_PRICE_OUTPUT_PER_MTOK = float(os.getenv("ASSISTANT_PRICE_OUTPUT_PER_MTOK") or _PRICE_OUT)
 
 # Tracing (assistant/tracing.py). Spans go out over OTLP/HTTP only when
 # OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is set;

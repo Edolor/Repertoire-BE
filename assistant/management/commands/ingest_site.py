@@ -461,7 +461,7 @@ class Command(BaseCommand):
             "--reembed",
             action="store_true",
             help="embed unchanged chunks again (after changing the "
-            "embedding model or provider)",
+            "embedding model or provider); if it stops part way, run it again",
         )
         parser.add_argument(
             "--limit", type=int, default=0, help="cap pages (debug)"
@@ -619,6 +619,11 @@ class Command(BaseCommand):
 
     def handle(self, *args, **opts):
         dry = opts["dry_run"]
+        if opts["reembed"] and opts["limit"]:
+            raise CommandError(
+                "--reembed needs every page: with --limit the rest would keep "
+                "vectors from the old model"
+            )
         before = Document.objects.count()
         snapshot = {
             "at": timezone.now().isoformat(),
