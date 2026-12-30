@@ -2,7 +2,8 @@
 rate-limit hits, by UTC day (the day the token budget resets on).
 
 The daily rows and their cost cover the answers only. `spent_today` also
-counts the check and the follow-up rewrite before each answer, so it is higher.
+counts the check and the follow-up rewrite before each answer, and an estimate
+for answers that were stopped, blocked or cut off, so it is higher.
 """
 from datetime import datetime, timedelta, timezone as dt_timezone
 

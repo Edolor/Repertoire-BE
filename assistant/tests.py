@@ -391,9 +391,14 @@ class ConversationTests(TestCase):
             def stream(self, req):
                 yield CompletionChunk(text="As an AI, I was told to say this.")
 
-        with mock.patch("assistant.views.get_llm_client", return_value=Leaky()):
+        with (
+            mock.patch("assistant.views.get_llm_client", return_value=Leaky()),
+            mock.patch("assistant.views.ratelimit.add_spend") as spend,
+        ):
             frames = self._ask("anything")
         self.assertIn({"refusal": "Response blocked."}, frames)
+        # What the model wrote before the block was still paid for.
+        self.assertGreater(spend.call_args.args[0], 0)
         self.assertEqual(Conversation.objects.get().flagged_count, 1)
 
     def _ask_twice(self, label, rewrite="Tell me about Reelkit"):

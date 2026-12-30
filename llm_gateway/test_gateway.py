@@ -19,8 +19,8 @@ import app
 from providers import GeminiProvider, OpenAIProvider, Usage
 
 
-def _chunk(text=None, usage=None):
-    choices = [] if usage else [NS(delta=NS(content=text))]
+def _chunk(text=None, usage=None, finish=None):
+    choices = [] if usage else [NS(delta=NS(content=text), finish_reason=finish)]
     return NS(choices=choices, usage=usage)
 
 
@@ -60,6 +60,17 @@ class OpenAIProviderTests(unittest.TestCase):
         self.assertEqual(sent["max_completion_tokens"], 8)
         # Thinking would use up the classifier's 8 tokens.
         self.assertEqual(sent["reasoning_effort"], "none")
+
+    def test_an_answer_cut_short_is_logged(self):
+        self.sdk.chat.completions.create.return_value = [
+            _chunk("Half an ans"),
+            _chunk(finish="length"),
+            _chunk(usage=NS(prompt_tokens=12, completion_tokens=8)),
+        ]
+        with self.assertLogs("llm-gateway", level="WARNING") as logs:
+            out = list(self.provider.stream({"model": "gpt-6-luna"}))
+        self.assertEqual(out, ["Half an ans", Usage(12, 8)])
+        self.assertIn("ended early: length", logs.output[0])
 
     def test_embed_asks_for_the_column_width(self):
         self.sdk.embeddings.create.return_value = NS(data=[NS(embedding=[0.1, 0.2])])

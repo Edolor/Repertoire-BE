@@ -14,8 +14,11 @@ provider is built, so only the chosen one is loaded.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Iterator, Optional, Union
+
+log = logging.getLogger("llm-gateway")
 
 
 @dataclass
@@ -127,9 +130,13 @@ class OpenAIProvider:
             # The usage arrives in a last chunk that has no choices.
             if chunk.usage:
                 usage = Usage(chunk.usage.prompt_tokens, chunk.usage.completion_tokens)
-            text = chunk.choices[0].delta.content if chunk.choices else None
-            if text:
-                yield text
+            if not chunk.choices:
+                continue
+            choice = chunk.choices[0]
+            if choice.finish_reason in ("length", "content_filter"):
+                log.warning("%s ended early: %s", body["model"], choice.finish_reason)
+            if choice.delta.content:
+                yield choice.delta.content
         yield usage
 
 
