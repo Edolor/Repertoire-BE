@@ -244,6 +244,8 @@ Load site content with `python manage.py ingest_site` (add `--dry-run` to see wh
 
 Everything is fetched before anything is written. If any source cannot be read, the command changes nothing and exits non-zero. Chunks from sources that no longer produce them are deleted on a full run and listed on a dry run.
 
+After changing the provider or the embedding model, run `python manage.py ingest_site --reembed`. A normal run skips unchanged chunks, and vectors from two models cannot be compared: search would keep working but return poor matches, with no error.
+
 Check the configured models with `python manage.py assistant_models`, and remove old conversations with `python manage.py purge_conversations`.
 
 ### Assistant tracing

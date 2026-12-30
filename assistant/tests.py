@@ -1108,6 +1108,24 @@ class IngestTests(TestCase):
         # The PDF listed in the sitemap is read once, as the résumé source.
         self.assertEqual(self.fetched.count(ingest.RESUME_URL), 1)
 
+    def test_reembed_replaces_vectors_and_keeps_curation(self):
+        self._run(self._routes())
+        old = [0.01] * 768
+        Document.objects.update(embedding=old, is_embedded=False)
+        before = set(Document.objects.values_list("pk", flat=True))
+
+        self._run(self._routes())
+        self.assertTrue(all(abs(d.embedding[0] - 0.01) < 1e-6 for d in Document.objects.all()))
+
+        self._run(self._routes(), "--reembed", "--dry-run")
+        self.assertTrue(all(abs(d.embedding[0] - 0.01) < 1e-6 for d in Document.objects.all()))
+
+        self._run(self._routes(), "--reembed")
+        docs = list(Document.objects.all())
+        self.assertEqual({d.pk for d in docs}, before)
+        self.assertFalse(any(d.is_embedded for d in docs))
+        self.assertFalse(any(abs(d.embedding[1] - 0.01) < 1e-6 for d in docs))
+
     def test_chunks_embed_as_documents_with_their_title(self):
         from .llm.fake import FakeClient
 

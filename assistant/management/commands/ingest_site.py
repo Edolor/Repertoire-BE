@@ -458,6 +458,12 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("--dry-run", action="store_true")
         parser.add_argument(
+            "--reembed",
+            action="store_true",
+            help="embed unchanged chunks again (after changing the "
+            "embedding model or provider)",
+        )
+        parser.add_argument(
             "--limit", type=int, default=0, help="cap pages (debug)"
         )
 
@@ -651,7 +657,7 @@ class Command(BaseCommand):
             existing = Document.objects.filter(content_hash=h).first()
             if existing:
                 skipped += 1
-                if existing.embedding is None and not dry:
+                if (existing.embedding is None or opts["reembed"]) and not dry:
                     existing.embedding = _embed_document(client, title, chunk)
                     existing.save(update_fields=["embedding"])
                     embedded += 1
