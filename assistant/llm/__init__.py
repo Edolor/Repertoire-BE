@@ -2,7 +2,8 @@
 The seam. Consumers call `get_llm_client()` and nothing else from here.
 
 Selection: an explicit `ASSISTANT_LLM` setting wins ("fake", "gemini" or
-"gateway"). Left empty, the gateway is used when GOOGLE_API_KEY is set.
+"gateway"). Left empty, the gateway is used when the key of the chosen
+ASSISTANT_PROVIDER is set (GOOGLE_API_KEY or OPENAI_API_KEY).
 With neither, `llm_configured()` is False and `get_llm_client()` raises
 LLMUnavailable, so the endpoint can answer 503 instead of serving canned
 text from the fake client.
@@ -29,14 +30,14 @@ _client: LLMClient | None = None
 
 
 class LLMUnavailable(RuntimeError):
-    """No model is configured (no ASSISTANT_LLM and no GOOGLE_API_KEY)."""
+    """No model is configured (no ASSISTANT_LLM and no provider key)."""
 
 
 def _mode() -> str:
     mode = (getattr(settings, "ASSISTANT_LLM", "") or "").lower()
     if mode:
         return mode
-    return "gateway" if getattr(settings, "GOOGLE_API_KEY", "") else ""
+    return "gateway" if settings.ASSISTANT_API_KEY else ""
 
 
 def llm_configured() -> bool:
@@ -58,7 +59,8 @@ def get_llm_client() -> LLMClient:
 
     if mode not in ("gemini", "gateway"):
         raise LLMUnavailable(
-            "No assistant model configured: set GOOGLE_API_KEY, or "
+            "No assistant model configured: set ASSISTANT_PROVIDER and its "
+            "key (GOOGLE_API_KEY or OPENAI_API_KEY), or "
             "ASSISTANT_LLM=fake for offline work."
         )
 

@@ -222,15 +222,17 @@ ANALYTICS_RETENTION_DAYS=90     # what purge_clicks keeps
 
 ### Site assistant
 
-`POST /assistant/message/` answers questions about the portfolio from site content stored in pgvector, and streams the reply as server-sent events. The Gemini SDK runs in its own container, `llm-gateway`, which the backend reaches over the internal network.
+`POST /assistant/message/` answers questions about the portfolio from site content stored in pgvector, and streams the reply as server-sent events. The model SDKs (Gemini and OpenAI) run in their own container, `llm-gateway`, which the backend reaches over the internal network.
 
 ```env
-GOOGLE_API_KEY=your-gemini-key   # read by the backend and llm-gateway
+ASSISTANT_PROVIDER=gemini        # gemini or openai; read by the backend and llm-gateway
+GOOGLE_API_KEY=your-gemini-key   # needed for gemini
+OPENAI_API_KEY=your-openai-key   # needed for openai
 ASSISTANT_ENABLED=true           # false pauses the endpoint (503)
 ASSISTANT_LLM=                   # empty: gateway when a key is set; "fake" for offline work
 ```
 
-Without `GOOGLE_API_KEY` (and without `ASSISTANT_LLM=fake`) the endpoint returns `503 {"error": "assistant_unavailable"}` and the rest of the API is unaffected. Other knobs (models, rate limits, daily token budget, retention) are in `base/settings.py`.
+Without the chosen provider's key (and without `ASSISTANT_LLM=fake`) the endpoint returns `503 {"error": "assistant_unavailable"}` and the rest of the API is unaffected. Other knobs (models, rate limits, daily token budget, retention) are in `base/settings.py`.
 
 Each reply's frames are listed at the top of `assistant/views.py`. Before the answer text, a `{"sources": [{"title": "...", "url": "..."}]}` frame lists the pages the answer drew on, in retrieval order: at most four, one per URL, and only `https` links on aghoghomena.com, www.aghoghomena.com or room.aghoghomena.com. The frame is left out when no link qualifies, and refused messages never carry one.
 

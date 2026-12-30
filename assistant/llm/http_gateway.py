@@ -1,6 +1,6 @@
 """
 LLMClient that talks to the internal `llm-gateway` sidecar over the
-docker network. This is the default real client: the Gemini SDK lives in
+docker network. This is the default real client: the model SDKs live in
 the gateway's isolated image so Django keeps its pinned google-auth==1.35
 (django-googledrive-storage) untouched.
 

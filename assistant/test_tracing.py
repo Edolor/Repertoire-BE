@@ -7,6 +7,7 @@ import json
 import os
 from unittest import mock
 
+from django.conf import settings
 from django.test import Client, TestCase, override_settings
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
@@ -143,7 +144,7 @@ class SpanTreeTests(TestCase):
 
         llm = spans["llm.generate"]
         self.assertEqual(llm.attributes[KIND], "LLM")
-        self.assertEqual(llm.attributes["llm.model_name"], "gemini-2.5-flash-lite")
+        self.assertEqual(llm.attributes["llm.model_name"], settings.ASSISTANT_MODEL_CHAT)
         self.assertGreater(llm.attributes["llm.token_count.completion"], 0)
         self.assertIn("assistant.ttft_ms", llm.attributes)
         self.assertIn("first_token", [e.name for e in llm.events])

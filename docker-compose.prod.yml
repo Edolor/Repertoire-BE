@@ -31,15 +31,17 @@ services:
     depends_on:
       - database
 
-  # Owns the Gemini SDK. Internal only: `expose`, never `ports`.
+  # Owns the model SDKs. Internal only: `expose`, never `ports`.
   llm-gateway:
     build:
       context: ./llm_gateway
-    # Only the model key, not the rest of .env. Without it the gateway
+    # Only the model keys, not the rest of .env. Without one the gateway
     # starts and answers 503. The tracing variables are empty unless set
     # on the host, and an empty endpoint leaves tracing off.
     environment:
+      ASSISTANT_PROVIDER: ${ASSISTANT_PROVIDER:-gemini}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
       ASSISTANT_TRACE_PROJECT: ${ASSISTANT_TRACE_PROJECT:-site-assistant}

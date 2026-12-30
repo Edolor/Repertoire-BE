@@ -221,10 +221,20 @@ CSRF_TRUSTED_ORIGINS = ['https://api.aghoghomena.com']
 # Site assistant (retrieval-grounded chat)
 # "gateway" (the llm-gateway sidecar), "gemini" (in-process SDK, not
 # installed in this image) or "fake" (deterministic, offline). Left empty,
-# the gateway is used when GOOGLE_API_KEY is set; without a key the
+# the gateway is used when the provider's key is set; without a key the
 # endpoint answers 503 and the rest of the API is unaffected.
 ASSISTANT_LLM = os.getenv("ASSISTANT_LLM", "")
+# Which provider the gateway calls: "gemini" or "openai". The gateway reads
+# the same variable. Vectors from different embedding models cannot be
+# compared, so after a switch run `manage.py ingest_site --reembed`.
+ASSISTANT_PROVIDER = os.getenv("ASSISTANT_PROVIDER", "") or "gemini"
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+# The chosen provider's key; empty for an unknown provider, so a typo turns
+# the assistant off and leaves the rest of the API running.
+ASSISTANT_API_KEY = {"gemini": GOOGLE_API_KEY, "openai": OPENAI_API_KEY}.get(
+    ASSISTANT_PROVIDER, ""
+)
 # Internal-only address of the llm-gateway sidecar (compose service name).
 ASSISTANT_LLM_GATEWAY_URL = os.getenv(
     "ASSISTANT_LLM_GATEWAY_URL", "http://llm-gateway:8800"
@@ -234,16 +244,20 @@ ASSISTANT_LLM_GATEWAY_URL = os.getenv(
 # `manage.py assistant_models` and re-pin via env. As of 2026-05 the
 # gemini-2.0 line returns 404 for new keys; gemini-2.5-flash-lite is the
 # cheapest tier that streams and reports token usage.
-ASSISTANT_MODEL_CHAT = os.getenv("ASSISTANT_MODEL_CHAT", "gemini-2.5-flash-lite")
-ASSISTANT_MODEL_CLASSIFIER = os.getenv(
-    "ASSISTANT_MODEL_CLASSIFIER", "gemini-2.5-flash-lite"
+#
+# Both embedding models are natively 3072 wide. 768 is requested so the
+# pgvector HNSW index stays valid (it caps at 2000 dimensions).
+_ASSISTANT_MODELS = {
+    # chat and classifier, embeddings, $ per million tokens in and out
+    "gemini": ("gemini-2.5-flash-lite", "gemini-embedding-001", "0.10", "0.40"),
+    "openai": ("gpt-6-luna", "text-embedding-3-large", "0.10", "0.50"),
+}
+_CHAT, _EMBED, _PRICE_IN, _PRICE_OUT = _ASSISTANT_MODELS.get(
+    ASSISTANT_PROVIDER, _ASSISTANT_MODELS["gemini"]
 )
-# gemini-embedding-001 is natively 3072 wide. 768 is requested through
-# output_dimensionality so the pgvector HNSW index stays valid (it caps at
-# 2000 dimensions).
-ASSISTANT_MODEL_EMBED = os.getenv(
-    "ASSISTANT_MODEL_EMBED", "gemini-embedding-001"
-)
+ASSISTANT_MODEL_CHAT = os.getenv("ASSISTANT_MODEL_CHAT", _CHAT)
+ASSISTANT_MODEL_CLASSIFIER = os.getenv("ASSISTANT_MODEL_CLASSIFIER", _CHAT)
+ASSISTANT_MODEL_EMBED = os.getenv("ASSISTANT_MODEL_EMBED", _EMBED)
 # Must match the pgvector column width (assistant.models.EMBED_DIM). The
 # `assistant_models` command fails loudly if the live model disagrees.
 ASSISTANT_EMBED_DIM = int(os.getenv("ASSISTANT_EMBED_DIM", "768"))
@@ -268,14 +282,14 @@ ASSISTANT_RATE_DAILY = os.getenv("ASSISTANT_RATE_DAILY", "200/day")
 ASSISTANT_DAILY_TOKEN_BUDGET = int(
     os.getenv("ASSISTANT_DAILY_TOKEN_BUDGET", "3000000")
 )
-# Dollars per million chat tokens, for the console's cost estimate only.
-# Defaults: Gemini 2.5 Flash-Lite list prices for text.
 # Words the assistant's index replaces before chunking, comma separated (an
 # employer's internal names). Set on the server only; empty means none.
 ASSISTANT_SCRUB_TERMS = [t.strip() for t in os.getenv("ASSISTANT_SCRUB_TERMS", "").split(",") if t.strip()]
 ASSISTANT_SCRUB_REPLACEMENT = os.getenv("ASSISTANT_SCRUB_REPLACEMENT", "the agentic desktop app")
-ASSISTANT_PRICE_INPUT_PER_MTOK = float(os.getenv("ASSISTANT_PRICE_INPUT_PER_MTOK", "0.10"))
-ASSISTANT_PRICE_OUTPUT_PER_MTOK = float(os.getenv("ASSISTANT_PRICE_OUTPUT_PER_MTOK", "0.40"))
+# Dollars per million chat tokens, for the console's cost estimate only.
+# Defaults: the provider's list prices, in _ASSISTANT_MODELS above.
+ASSISTANT_PRICE_INPUT_PER_MTOK = float(os.getenv("ASSISTANT_PRICE_INPUT_PER_MTOK", _PRICE_IN))
+ASSISTANT_PRICE_OUTPUT_PER_MTOK = float(os.getenv("ASSISTANT_PRICE_OUTPUT_PER_MTOK", _PRICE_OUT))
 
 # Tracing (assistant/tracing.py). Spans go out over OTLP/HTTP only when
 # OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is set;

@@ -187,7 +187,7 @@ class EndpointTests(TestCase):
 
         self.assertEqual(retrieve("secret excluded chunk"), [])
 
-    @override_settings(ASSISTANT_LLM="", GOOGLE_API_KEY="")
+    @override_settings(ASSISTANT_LLM="", ASSISTANT_API_KEY="")
     def test_no_model_configured_returns_503(self):
         reset_llm_client()
         resp = self.c.post(
@@ -1377,7 +1377,7 @@ class IngestTests(TestCase):
         self.assertNotIn("http://llm-gateway:8800/health", self.fetched)
         self.assertIn("https://www.aghoghomena.com/work", self.fetched)
 
-    @override_settings(ASSISTANT_LLM="", GOOGLE_API_KEY="")
+    @override_settings(ASSISTANT_LLM="", ASSISTANT_API_KEY="")
     def test_no_model_fails_before_the_crawl(self):
         from io import StringIO
 

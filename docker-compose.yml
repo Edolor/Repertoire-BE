@@ -24,15 +24,17 @@ services:
       database:
         condition: service_healthy
 
-  # Owns the Gemini SDK, which needs google-auth>=2 and so cannot share an
+  # Owns the model SDKs. Gemini's needs google-auth>=2 and so cannot share an
   # image with django-googledrive-storage's google-auth 1.35. Internal
   # only: `expose`, never `ports`.
   llm-gateway:
     build: ./llm_gateway
-    # Only the model key, not the rest of .env. Without it the gateway
+    # Only the model keys, not the rest of .env. Without one the gateway
     # starts and answers 503.
     environment:
+      ASSISTANT_PROVIDER: ${ASSISTANT_PROVIDER:-gemini}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     expose:
       - "8800"
     networks:

@@ -10,9 +10,9 @@ Data layer for the site assistant.
 
 The embedding column dimension is fixed at the schema level (a pgvector
 column has a static width). It MUST match the embedding model's output.
-gemini-embedding-001 is asked for 768 (ASSISTANT_EMBED_DIM). If a
-different width or embedding model is
-configured, change EMBED_DIM and generate a new migration.
+Either provider's model is asked for 768 (ASSISTANT_EMBED_DIM). If a
+different width is configured, change EMBED_DIM and generate a new
+migration.
 """
 
 import uuid
