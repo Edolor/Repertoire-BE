@@ -23,6 +23,11 @@ source of truth, so work taken off the site leaves the index too):
      aghoghomena.com, www.aghoghomena.com or room.aghoghomena.com, since
      it is what the sources frame links to; a note without one is skipped.
 
+From the pages and cards it also writes two lists, every project and every
+article by title. Search returns the passages closest to a question, never
+one from each page, so "which articles has Mena written?" can only be
+answered in full by a passage that names them all.
+
 The database's own Experience / Honour / Project rows are not read: they
 still hold work that was taken off the site.
 
@@ -447,6 +452,50 @@ def parse_note(text: str) -> tuple[dict, list[tuple[list[str], str]]]:
     return meta, [(p, re.sub(r"\s+", " ", t).strip()) for p, t in sections]
 
 
+# What goes in each list: its title, the page it links to, how the passage
+# opens, and the addresses whose titles it holds.
+LISTS = (
+    (
+        "All projects",
+        "https://www.aghoghomena.com/work",
+        "Complete list of the projects Mena has built or worked on that have a page on the site",
+        re.compile(
+            r"https://(?:(?:www\.)?aghoghomena\.com/work|room\.aghoghomena\.com/projects)/[^/]+/?$"
+        ),
+    ),
+    (
+        "All articles",
+        "https://www.aghoghomena.com/writing",
+        "Complete list of the articles Mena has written and published on the site",
+        re.compile(r"https://(?:www\.)?aghoghomena\.com/writing/[^/]+/?$"),
+    ),
+)
+
+
+def list_records(records):
+    """One passage naming every project and one naming every article.
+
+    A project can have a page and a reading-room card. They count as one
+    when their names match up to the first colon ("Reelkit: a video
+    editor..." and "reelkit"), and the page's fuller title is kept."""
+    for title, url, opening, belongs in LISTS:
+        names: dict[str, str] = {}
+        for source_url, name, _ in records:
+            name = name.strip().rstrip(".")
+            if not name or not belongs.match(source_url):
+                continue
+            key = name.split(":")[0].strip().casefold()
+            if len(name) > len(names.get(key, "")):
+                names[key] = name
+        if not names:
+            continue
+        text = f"{opening}, {len(names)} in all. " + " ".join(
+            f"{n}." for n in names.values()
+        )
+        for c in chunk_sections(title, [([], text)]):
+            yield url, title, c
+
+
 def _embed_document(client, title: str, chunk: str) -> list[float]:
     return client.embed(
         chunk, task_type="RETRIEVAL_DOCUMENT", title=title or None
@@ -666,6 +715,9 @@ class Command(BaseCommand):
                 f"{len(self.failures)} source(s) could not be read, so "
                 "nothing was changed: " + "; ".join(self.failures)
             )
+        # A capped run has not seen every page, so its lists would be short.
+        if not opts["limit"]:
+            records += list(list_records(records))
         self.stdout.write(f"collected {len(records)} chunk(s)")
 
         seen: set[str] = set()

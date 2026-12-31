@@ -1377,6 +1377,46 @@ CARD_URL = "https://room.aghoghomena.com/experience/cavista"
 
 
 @override_settings(ASSISTANT_LLM="fake")
+class ListRecordTests(SimpleTestCase):
+    WORK = "https://www.aghoghomena.com/work"
+    ROOM = "https://room.aghoghomena.com/projects"
+    WRITING = "https://www.aghoghomena.com/writing"
+
+    def _lists(self, *pages):
+        from .management.commands.ingest_site import list_records
+
+        return {title: (url, c) for url, title, c in list_records([(u, t, "x") for u, t in pages])}
+
+    def test_names_each_project_and_article_once(self):
+        lists = self._lists(
+            (self.WORK, "Work"),
+            (f"{self.WORK}/reelkit", "Reelkit: a video editor that AI agents edit"),
+            (f"{self.WORK}/reelkit", "Reelkit: a video editor that AI agents edit"),
+            (f"{self.ROOM}/reelkit", "reelkit"),
+            (f"{self.ROOM}/voice-agent", "Voice agent"),
+            ("https://room.aghoghomena.com/experience/azul", "Azul Nigeria"),
+            (self.WRITING, "Writing"),
+            (f"{self.WRITING}/rbac", "Role-based access control"),
+        )
+        url, text = lists["All projects"]
+        self.assertEqual(url, self.WORK)
+        self.assertIn(
+            "2 in all. Reelkit: a video editor that AI agents edit. Voice agent.", text
+        )
+        url, text = lists["All articles"]
+        self.assertEqual(url, self.WRITING)
+        self.assertIn("1 in all. Role-based access control.", text)
+
+    def test_card_seen_first_gives_way_to_the_page_title(self):
+        text = self._lists(
+            (f"{self.ROOM}/edolor", "Edolor"), (f"{self.WORK}/edolor", "Edolor: an organizer")
+        )["All projects"][1]
+        self.assertIn("1 in all. Edolor: an organizer.", text)
+
+    def test_no_pages_no_list(self):
+        self.assertEqual(self._lists((self.WORK, "Work")), {})
+
+
 class IngestTests(TestCase):
     MODULE = "assistant.management.commands.ingest_site"
 

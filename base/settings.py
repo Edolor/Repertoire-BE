@@ -280,7 +280,7 @@ ASSISTANT_MAX_OUTPUT_TOKENS = int(
 )
 ASSISTANT_HISTORY_TURNS = int(os.getenv("ASSISTANT_HISTORY_TURNS", "10"))
 # Passages sent to the model, and the most of them from any one page.
-ASSISTANT_RETRIEVAL_K = int(os.getenv("ASSISTANT_RETRIEVAL_K", "8"))
+ASSISTANT_RETRIEVAL_K = int(os.getenv("ASSISTANT_RETRIEVAL_K", "16"))
 ASSISTANT_RETRIEVAL_PER_SOURCE = int(
     os.getenv("ASSISTANT_RETRIEVAL_PER_SOURCE", "3")
 )
