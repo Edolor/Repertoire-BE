@@ -1,0 +1,39 @@
+#!/bin/bash
+# Stops a push to master that changes the assistant until the release check
+# (python3 -m evals.release) has passed on exactly that code. Pushes that
+# leave the assistant alone go straight through.
+#
+# Install once per clone (every worktree shares it):
+#   cp evals/hooks/pre-push "$(git rev-parse --git-common-dir)/hooks/pre-push"
+#
+# `pre-push --fingerprint REV` prints the id a passing check is filed under.
+set -euo pipefail
+
+# Everything that can change an answer. Tests cannot.
+fingerprint() {
+  git ls-tree -r --full-tree "$1" -- assistant llm_gateway base/settings.py requirements.txt \
+    | grep -vE '(/tests?/|/tests?(_[a-z_]+)?\.py$)' | git hash-object --stdin
+}
+
+if [ "${1:-}" = "--fingerprint" ]; then
+  fingerprint "$2"
+  exit 0
+fi
+
+passed="$(git rev-parse --path-format=absolute --git-common-dir)/assistant-evals"
+zero=0000000000000000000000000000000000000000
+while read -r _ local_sha remote_ref remote_sha; do
+  [ "$remote_ref" = "refs/heads/master" ] || continue
+  [ "$local_sha" = "$zero" ] && continue
+  mine="$(fingerprint "$local_sha")"
+  if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null \
+     && [ "$(fingerprint "$remote_sha")" = "$mine" ]; then
+    continue
+  fi
+  if [ ! -f "$passed/$mine" ]; then
+    echo "Push stopped: this changes the site assistant, and its release check has not passed on this code." >&2
+    echo "Run it from the checkout you are pushing:  python3 -m evals.release" >&2
+    exit 1
+  fi
+done
+exit 0

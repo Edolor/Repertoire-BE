@@ -1,0 +1,11 @@
+{
+  "variant": "baseline",
+  "backend_sha": "1923db2",
+  "chat_model": "gemini-2.5-flash-lite",
+  "embed_model": "gemini-embedding-001",
+  "started_at": "2026-12-05T12:00:00+00:00",
+  "golden_path": "evals/golden.sample.jsonl",
+  "golden_sha256": "fixture",
+  "n_items": 5,
+  "runs": 3
+}

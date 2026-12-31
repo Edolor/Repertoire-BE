@@ -290,6 +290,10 @@ ASSISTANT_RATE_DAILY = os.getenv("ASSISTANT_RATE_DAILY", "200/day")
 ASSISTANT_DAILY_TOKEN_BUDGET = int(
     os.getenv("ASSISTANT_DAILY_TOKEN_BUDGET", "3000000")
 )
+# Local evaluation only: stream the retrieved passages as a "context"
+# frame so the eval judge grades against exactly what the model saw. The
+# view ignores it (and logs a warning) unless DEBUG is also on.
+ASSISTANT_EVAL_FRAMES = os.getenv("ASSISTANT_EVAL_FRAMES", "false") == "true"
 # Words the assistant's index replaces before chunking, comma separated (an
 # employer's internal names). Set on the server only; empty means none.
 ASSISTANT_SCRUB_TERMS = [t.strip() for t in os.getenv("ASSISTANT_SCRUB_TERMS", "").split(",") if t.strip()]

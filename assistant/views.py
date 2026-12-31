@@ -14,6 +14,8 @@ means no model is configured or the gateway cannot be reached, and
   {"notice": "redacted: email"}  optional, before the answer
   {"sources": [{"title": "...", "url": "..."}]}
                                  optional, before the answer
+  {"context": [{"url", "title", "chunk", "distance"}]}
+                                 local evaluation only, see below
   {"stage": "generating"}        the model is about to answer
   {"text": "partial"}            zero or more
   {"refusal": "reason"}          terminal, replaces/aborts the answer
@@ -27,6 +29,13 @@ content can never put a foreign link in front of a visitor. The frame is
 left out when nothing qualifies, and a refused message never has one. The
 same list is stored on the reply, with the guard that stopped it if one
 did, for the owner to review.
+
+`context` carries every retrieved passage, in rank order, exactly as the
+model was given it, so the eval judge can check an answer against what
+the model actually saw. It is sent only when ASSISTANT_EVAL_FRAMES and
+DEBUG are both on. With the flag on and DEBUG off the flag is ignored and
+a warning is logged, so a stray env value cannot expose raw chunks on the
+live site.
 
 Each message is one trace (see tracing.py): a root span that lives until
 the stream ends, with the guard checks, retrieval and the model call under
@@ -156,6 +165,32 @@ def _sources(items: list[Retrieved]) -> list[dict]:
         if len(out) == MAX_SOURCES:
             break
     return out
+
+
+def _eval_frames_on() -> bool:
+    if not getattr(settings, "ASSISTANT_EVAL_FRAMES", False):
+        return False
+    if not settings.DEBUG:
+        log.warning(
+            "ASSISTANT_EVAL_FRAMES is set but DEBUG is off; "
+            "not sending context frames"
+        )
+        return False
+    return True
+
+
+def _context_frame(items: list[Retrieved]) -> dict:
+    return {
+        "context": [
+            {
+                "url": r.source_url,
+                "title": r.title,
+                "chunk": r.chunk,
+                "distance": r.distance,
+            }
+            for r in items
+        ]
+    }
 
 
 def _text(value) -> str:
@@ -302,6 +337,7 @@ def _message(request, root):
         context=context, today=f"{timezone.now():%B %Y}"
     )
     sources = _sources(items)
+    eval_frames = _eval_frames_on()
     link_hosts = SITE_HOSTS | hosts_in(context)
 
     def event_stream():
@@ -311,6 +347,8 @@ def _message(request, root):
             yield _sse({"notice": screen.notice})
         if sources:
             yield _sse({"sources": sources})
+        if eval_frames:
+            yield _sse(_context_frame(items))
 
         full = ""
         aborted = False

@@ -36,3 +36,12 @@ staticfiles/
 scripts/about_snapshot_*.json
 scripts/sync_about.py
 scripts/about_assets/
+
+# Eval outputs stay local; only the folder marker is tracked.
+evals/results/*
+!evals/results/.gitkeep
+
+# The real question sets name private things and this repo is public. They
+# live in their own private folder; only the sample is tracked.
+evals/*.jsonl
+!evals/golden.sample.jsonl

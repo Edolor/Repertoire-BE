@@ -1,0 +1,59 @@
+# The assistant on its own for one release check: this checkout's code, a
+# throwaway database in memory and the real model. Started and removed by
+# evals/release.py. Shares nothing with the development stack.
+name: assistant-evals
+
+services:
+  database:
+    image: pgvector/pgvector:pg17-trixie
+    environment:
+      POSTGRES_PASSWORD: evals
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  llm-gateway:
+    build: ../llm_gateway
+    environment:
+      ASSISTANT_PROVIDER: openai
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?}
+    expose:
+      - "8800"
+
+  backend:
+    build: ..
+    command: >
+      sh -c "python manage.py migrate -v 0 && python manage.py createcachetable &&
+      python manage.py runserver 0.0.0.0:8000 --noreload"
+    environment:
+      # DEBUG lets the context frame out; see ASSISTANT_EVAL_FRAMES.
+      - DEBUG=true
+      - ASSISTANT_EVAL_FRAMES=true
+      - SECRET_KEY=local-evals-only
+      - DATABASE_NAME=postgres
+      - DATABASE_USER=postgres
+      - DATABASE_PASSWORD=evals
+      - DATABASE_HOST=database
+      - DATABASE_PORT=5432
+      - ASSISTANT_ENABLED=true
+      - ASSISTANT_LLM=gateway
+      - ASSISTANT_PROVIDER=openai
+      - ASSISTANT_TRACING=false
+      # The live limits would cut a run short.
+      - ASSISTANT_RATE_BURST=5000/min
+      - ASSISTANT_RATE_DAILY=100000/day
+      - ASSISTANT_DAILY_TOKEN_BUDGET=20000000
+      # Made up on each run by release.py; nothing here uses Drive.
+      - GOOGLE_DRIVE_STORAGE_JSON_KEY_FILE_CONTENTS
+      # Set only when given, to try a setting without changing the code.
+      - ASSISTANT_SCRUB_TERMS
+      - ASSISTANT_RETRIEVAL_K
+    ports:
+      - "127.0.0.1:${EVALS_PORT:-8118}:8000"
+    depends_on:
+      database:
+        condition: service_healthy
