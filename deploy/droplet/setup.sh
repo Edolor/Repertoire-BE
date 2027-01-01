@@ -7,8 +7,7 @@ set -euo pipefail
 root=/opt/repertoire
 here=$root/repo/deploy/droplet
 
-mkdir -p $root/state
-install -d -m 700 $root/certs $root/backups
+install -d -m 700 $root/state $root/certs $root/backups
 [ -f $root/.env ] && chmod 600 $root/.env
 
 # Cloudflare's SSL mode is Full, which accepts a self-signed certificate here.

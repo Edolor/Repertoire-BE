@@ -9,8 +9,7 @@ ROOT=${ROOT:-/opt/repertoire}
 REPO=${REPO:-$ROOT/repo}
 STATE=${STATE:-$ROOT/state}
 CADDY=${CADDY:-app-caddy-1}
-export SETTINGS_FILE=${SETTINGS_FILE:-$ROOT/.env}
-export GATEWAY_FILE=${GATEWAY_FILE:-$ROOT/gateway.env}
+export SETTINGS_FILE=$STATE/app.env GATEWAY_FILE=$STATE/gateway.env
 
 exec 9>"$STATE/lock"
 flock -n 9 || exit 0
@@ -28,8 +27,8 @@ apply() {
   export IMAGE_TAG=$1 DEPLOY_REVISION=$1
   DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   export DEPLOYED_AT
-  (umask 077 && grep -E '^(ASSISTANT_PROVIDER|OPENAI_API_KEY|GOOGLE_API_KEY)=' "$SETTINGS_FILE" >"$GATEWAY_FILE")
   git checkout --quiet --detach "$1" &&
+    python3 "$REPO/deploy/droplet/settings.py" "$ROOT/.env" "$STATE" &&
     compose pull --quiet --ignore-pull-failures backend llm-gateway database &&
     compose up -d --remove-orphans --wait --wait-timeout 240 &&
     docker exec "$CADDY" caddy validate --config /etc/caddy/Caddyfile &&

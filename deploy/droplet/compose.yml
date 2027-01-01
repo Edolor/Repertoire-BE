@@ -1,5 +1,6 @@
 # The API on the small DigitalOcean server, behind the Caddy that already runs
-# there. deploy.sh starts it. Settings come from /opt/repertoire/.env.
+# there. deploy.sh starts it. Settings come from /opt/repertoire/.env, which
+# settings.py turns into the files named below.
 name: repertoire
 
 x-logs: &logs
@@ -18,7 +19,7 @@ services:
       exec gunicorn base.wsgi:application --bind 0.0.0.0:8000
       --workers 1 --threads 8 --timeout 120"
     env_file: &settings
-      - path: ${SETTINGS_FILE:-/opt/repertoire/.env}
+      - path: ${SETTINGS_FILE:-/opt/repertoire/state/app.env}
         # As written: a "$" in a password is not a variable.
         format: raw
     environment:
@@ -48,9 +49,9 @@ services:
   # API still starts when it is down.
   llm-gateway:
     image: ${GATEWAY_IMAGE:-ghcr.io/edolor/repertoire-llm-gateway}:${IMAGE_TAG:?set by deploy.sh}
-    # Only the model settings, never the rest of the file. deploy.sh writes it.
+    # Only the model settings, never the rest of the file.
     env_file:
-      - path: ${GATEWAY_FILE:-/opt/repertoire/gateway.env}
+      - path: ${GATEWAY_FILE:-/opt/repertoire/state/gateway.env}
         format: raw
     expose: ["8800"]
     mem_limit: 140m
