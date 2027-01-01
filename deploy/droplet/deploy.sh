@@ -33,7 +33,8 @@ apply() {
     compose up -d --remove-orphans --wait --wait-timeout 240 &&
     docker exec "$CADDY" caddy validate --config /etc/caddy/Caddyfile &&
     docker exec "$CADDY" caddy reload --config /etc/caddy/Caddyfile &&
-    docker exec "$CADDY" wget -qO /dev/null http://repertoire-api:8000/about/
+    docker exec "$CADDY" wget -qO /dev/null --header "Host: api.aghoghomena.com" \
+      --header "X-Forwarded-Proto: https" http://repertoire-api:8000/about/
 }
 
 if apply "$new"; then
