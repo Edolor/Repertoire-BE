@@ -1,4 +1,4 @@
-"""Find the visitor's IP behind Cloudflare and nginx."""
+"""Find the visitor's IP behind Cloudflare and Caddy."""
 import ipaddress
 
 

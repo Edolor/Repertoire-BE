@@ -7,8 +7,8 @@ from command.models import Heartbeat
 class Command(BaseCommand):
     help = (
         "Record that a scheduled job just finished well, for the console's "
-        "Health page. scripts/dump_to_s3.sh runs `heartbeat backup` after a "
-        "successful upload."
+        "Health page. deploy/droplet/backup.sh runs `heartbeat backup` after a "
+        "good dump."
     )
 
     def add_arguments(self, parser):

@@ -40,7 +40,7 @@ The backend is designed to:
 - **PostgreSQL** (Database)
 - **Docker** (Containerization)
 - **Gunicorn** (WSGI server)
-- **Nginx** (Reverse Proxy and SSL)
+- **Caddy** (Reverse Proxy and TLS)
 - **CORS Headers** (Cross-origin support)
 - **Whitenoise** (Static File Management)
 - **Google Drive API** (File Storage)
@@ -48,8 +48,6 @@ The backend is designed to:
 ## Setup Instructions
 
 ### Docker Setup
-To get started with Docker, clone the repository and use the provided `docker-compose` files to set up the backend, Nginx, and PostgreSQL services.
-
 1. Clone the repository:
 
    ```bash
@@ -57,18 +55,15 @@ To get started with Docker, clone the repository and use the provided `docker-co
    cd Repertoire-BE
    ```
 
-2. Build and start the containers:
+2. Create a `.env` file (see [Environment Variables](#environment-variables)).
+
+3. Start the API, the model gateway and PostgreSQL:
 
    ```bash
-   docker-compose -f docker-compose.prod.yml up --build
+   docker compose up --build
    ```
 
-   This command will:
-   - Build the backend container using the production Dockerfile (`Dockerfile.prod`).
-   - Set up the PostgreSQL database container.
-   - Configure Nginx as a reverse proxy for HTTPS traffic.
-
-3. Once the containers are running, the backend will be available at `https://yourdomain.com` (assuming you have configured SSL).
+The API is then at `http://127.0.0.1:8000`. In Docker, `DATABASE_HOST` is `database`.
 
 ### Local Development Setup
 For local development without Docker, you can set up the backend by following these steps:
@@ -105,19 +100,7 @@ For local development without Docker, you can set up the backend by following th
    Your local backend will now be accessible at `http://127.0.0.1:8000`.
 
 ### Production Setup
-For production, you'll need to configure Docker and deploy the backend on a server or cloud provider (e.g., AWS EC2).
-
-1. Use `docker-compose.prod.yml` to build and run the containers:
-
-   ```bash
-   docker-compose -f docker-compose.prod.yml up --build
-   ```
-
-2. Make sure the `.env` file is included, and configure SSL certificates for Nginx.
-
-3. Ensure that the environment variables are set up correctly for production (see [Environment Variables](#environment-variables)).
-
-4. The backend will be accessible over HTTPS, and Nginx will manage the reverse proxy and SSL encryption.
+Production runs from prebuilt images with `deploy/droplet/compose.yml`, behind Caddy and Cloudflare. See [Deployment](#deployment).
 
 ## Environment Variables
 
@@ -186,10 +169,10 @@ The certificate, Phoenix and Umami checks run side by side, time out after
 internal address or carries an error's text.
 
 Two jobs report in when they finish well, with `python manage.py heartbeat
-<name>`: `scripts/dump_to_s3.sh` runs `heartbeat backup` after a successful
-upload (a failure there never fails the backup), and `purge_clicks` records
-itself. `scripts/start_new_container.sh` writes `DEPLOYED_AT` and
-`DEPLOY_REVISION` into `.env` on each deploy.
+<name>`: `deploy/droplet/backup.sh` runs `heartbeat backup` once the dump has
+been written and read back (a failure there never fails the backup), and
+`purge_clicks` records itself. `deploy/droplet/deploy.sh` passes `DEPLOYED_AT`
+and `DEPLOY_REVISION` to the backend on each deploy.
 
 ```env
 HEALTH_CERT_HOSTS=               # comma separated; empty checks www, api, command, analytics and stats
@@ -211,29 +194,24 @@ the same `tz`; its token budget and rate-limit counts stay on UTC days.
 renewals) as they arrive. They go to the console's spam box and get no
 automatic reply; the owner is still mailed about every message. A deleted
 message waits in the bin, and `python manage.py purge_contacts` deletes it for
-good after 30 days. `scripts/install_docker.sh` installs the nightly and hourly
-jobs.
+good after 30 days. The nightly and hourly jobs are in
+`deploy/droplet/repertoire.cron`.
 
 ### Site analytics
 
 Two parts, both shown in the owner console:
 
-- **Umami** (the `umami` service) counts visits, pages, referrers, countries
+- **Umami** (its own stack on the same server) counts visits, pages, referrers, countries
   and devices without cookies. The site loads its tracker from
-  `stats.aghoghomena.com`; the dashboard is at `analytics.aghoghomena.com`
-  behind Cloudflare Access (`deploy/nginx/analytics.conf`).
+  `stats.aghoghomena.com`; the dashboard is at `board.aghoghomena.com`
+  behind Cloudflare Access.
 - **Click heatmap** (the `analytics` app). The site posts anonymous click
   positions to `POST /analytics/clicks/`: no IP, no visitor id, no text,
   only the page path, the window width bucket, the click position and the
   tag clicked. The console draws them over the page. `python manage.py
-  purge_clicks` deletes old clicks; `scripts/install_docker.sh` installs a
-  cron entry that runs it nightly at 03:30.
+  purge_clicks` deletes old clicks, nightly at 03:30 UTC.
 
 ```env
-UMAMI_APP_SECRET=a-long-random-string
-# Required. The full URL, password percent-encoded if needed:
-# postgresql://<user>:<password>@database:5432/<db name>?schema=umami
-UMAMI_DATABASE_URL=
 ANALYTICS_CLICKS_ENABLED=true
 ANALYTICS_CLICK_RATE=120        # click batches per IP per hour
 ANALYTICS_RETENTION_DAYS=90     # what purge_clicks keeps
@@ -263,7 +241,7 @@ Load site content with `python manage.py ingest_site` (add `--dry-run` to see wh
 
 Everything is fetched before anything is written. If any source cannot be read, the command changes nothing and exits non-zero. Chunks from sources that no longer produce them are deleted on a full run and listed on a dry run.
 
-Vectors from two embedding models cannot be compared, and a normal run (the console's included) skips unchanged chunks, so after a change search would keep working but return poor matches, with no error. To change the provider or the embedding model once content is loaded, make the edits in Parameter Store (each deploy rewrites `.env` from it) and redeploy after steps 1 and 3; a plain `restart` keeps the old settings:
+Vectors from two embedding models cannot be compared, and a normal run (the console's included) skips unchanged chunks, so after a change search would keep working but return poor matches, with no error. To change the provider or the embedding model once content is loaded, edit `/opt/repertoire/.env` on the server and run `deploy/droplet/deploy.sh --force` after steps 1 and 3; a plain `restart` keeps the old settings:
 
 1. Set `ASSISTANT_ENABLED=false`, the new `ASSISTANT_PROVIDER` and its key. Remove any `ASSISTANT_MODEL_*` and `ASSISTANT_PRICE_*` lines, which would override the new provider's defaults.
 2. Run `python manage.py ingest_site --reembed`. If it stops part way, run it again.
@@ -291,7 +269,7 @@ OTEL_SERVICE_NAME=                                # defaults to site-assistant-b
 
 `ASSISTANT_TRACE_CONTENT` decides what text leaves the process. `full` exports everything as typed. `redacted` passes visitor messages and model answers through the same PII redaction the guardrails use, caps them, and replaces prompts with their length and a hash. `off` exports no free text, only models, counts, scores, timings and outcomes. Retrieved passages are public site text and are exported in full unless the mode is `off`. The gateway records text only when its own `ASSISTANT_TRACE_CONTENT` is `full`, since it has no redactor.
 
-Phoenix runs as the `phoenix` service in `docker-compose.prod.yml` (pinned image, `phoenix-data` volume, no public port). nginx serves it at `traces.aghoghomena.com` with the block in `deploy/nginx/traces.conf`, behind Cloudflare Access. Its own sign-in is on (`PHOENIX_ENABLE_AUTH`, default true), which needs `PHOENIX_SECRET` (a random string of 32 characters or more) in `.env`; without it the container does not start and traces are dropped. Point both services at it: In `docker-compose.prod.yml` both services read these from `.env`: the backend through `env_file`, the gateway through the variables named under its `environment`:
+Phoenix is not part of the production stack. To use one, set these, and add their names to `GATEWAY` in `deploy/droplet/settings.py` so the gateway gets them too:
 
 ```env
 OTEL_EXPORTER_OTLP_ENDPOINT=http://phoenix:6006
@@ -319,7 +297,7 @@ This configuration ensures that users can only send 10 messages per day via the 
 
 ### Static Files
 
-Static files (CSS, JavaScript, images) are handled by **Whitenoise** and are served by Nginx in production.
+Static files (CSS, JavaScript, images) are handled by **Whitenoise** and are served by the app itself.
 
 - **STATIC_URL**: `static/`
 - **STATIC_ROOT**: `/path/to/staticfiles`
@@ -335,29 +313,42 @@ These files are managed within Docker volumes, ensuring persistence across conta
 
 ## Deployment
 
-To deploy the backend using AWS or another cloud provider, follow these steps:
+A push to `master` deploys itself:
 
-1. Set up a cloud server (e.g., EC2).
-2. SSH into the server and clone the repository.
-3. Install Docker and Docker Compose.
-4. Set up environment variables and SSL certificates.
-5. Run the application using `docker-compose.prod.yml` as described in [Production Setup](#production-setup).
+1. GitHub Actions (`.github/workflows/deploy.yml`) runs the tests, builds both images, pushes them to GitHub's container registry, and moves the `live` branch to that commit.
+2. Every two minutes the server checks `live` and runs `deploy/droplet/deploy.sh`. It starts the new images and asks the API for a page. If that fails, it puts the previous version back.
+
+A failing test stops the deploy. GitHub holds no password or key for the server.
+
+| File in `deploy/droplet` | What it does |
+| --- | --- |
+| `compose.yml` | the API, the model gateway and PostgreSQL |
+| `deploy.sh` | applies a new version, or restores the last one |
+| `settings.py` | turns `/opt/repertoire/.env` into the files Docker reads |
+| `caddy/api.caddy` | serves the API, to Cloudflare only |
+| `edge/` | the Caddy shared with the other sites on the server |
+| `backup.sh`, `repertoire.cron` | the nightly backup and the cleanup jobs |
+| `setup.sh` | one-time server setup |
+
+For a new server: clone this repository to `/opt/repertoire/repo`, put the settings in `/opt/repertoire/.env`, run `setup.sh`, start Caddy with `docker compose up -d` in `/opt/edge`, run `deploy.sh`, copy `repertoire.cron` to `/etc/cron.d/repertoire`, and enable `repertoire-deploy.timer`. Caddy's setup also expects the Umami stack's site files and certificates in `/opt/umami`.
+
+To apply a settings change without new code, run `deploy.sh --force` on the server.
 
 ## Restoring from a backup
 
-`scripts/dump_to_s3.sh` writes a JSON dump of the database to `s3://menaportfolio/database/db_backup.json`, overwriting the same key each time, so that file is always the latest dump. `backup.json` next to it is an older initial snapshot. Either is a backup only: starting the containers runs migrations and never loads them. To restore, load the dump by hand on the server:
+`deploy/droplet/backup.sh` writes a full dump to `/opt/repertoire/backups` every night and keeps 14 days of them. To restore one, on the server:
 
 ```bash
-aws s3 cp s3://menaportfolio/database/db_backup.json /tmp/restore.json
-sudo docker cp /tmp/restore.json app_backend_1:/home/app/web/restore.json
-sudo docker exec -i app_backend_1 python manage.py loaddata restore.json
-sudo docker exec -i app_backend_1 rm restore.json
-rm /tmp/restore.json
+docker stop repertoire-backend-1
+docker exec -i repertoire-database-1 sh -c \
+  'pg_restore -U "$DATABASE_USER" -d "$DATABASE_NAME" --clean --if-exists --no-owner' \
+  </opt/repertoire/backups/<file>.dump
+docker start repertoire-backend-1
 ```
 
-Download it outside the app directory so it never ends up in a build, and delete both copies afterwards: the dump holds password hashes and contact emails. `loaddata` overwrites every row that has the same id as one in the dump; rows the dump does not contain are left as they are. The assistant's tables are not in the dump, so run `python manage.py ingest_site` afterwards to bring its documents back.
+This replaces everything in the database with what was there when the dump was taken, the assistant's documents and conversations included. The dumps hold password hashes and contact emails, so keep any copy private. They are on the same server as the database, so losing the server loses both.
 
-Rolling back the console's two migrations (`migrate command zero` and `migrate contact 0001`) deletes every message's read flag and the whole console audit log, so take a dump first if you want them back.
+Rolling back the console's two migrations (`migrate command zero` and `migrate contact 0001`) deletes every message's read flag and the whole console audit log, so run `backup.sh` first if you want them back.
 
 ## Contributing
 

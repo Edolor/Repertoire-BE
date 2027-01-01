@@ -2,7 +2,7 @@ name: Test and deploy
 
 on:
   push:
-    branches: [master, feat/digitalocean]
+    branches: [master]
   pull_request:
 
 permissions:
