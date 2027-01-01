@@ -182,9 +182,15 @@ class UsageDaysTests(DevConsoleTestCase):
             patcher = mock.patch(name, wraps=datetime)
             patcher.start().now.return_value = now
             self.addCleanup(patcher.stop)
-        patcher = mock.patch("assistant.ratelimit.time.time", return_value=now.timestamp())
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        # The cache too, or a count saved at this moment has already expired
+        # by the real clock.
+        for name, value in (
+            ("assistant.ratelimit.time.time", now.timestamp()),
+            ("django.core.cache.backends.db.tz_now", now.astimezone(dt_timezone.utc)),
+        ):
+            patcher = mock.patch(name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def ask(self, *moments):
         Message.objects.bulk_create(

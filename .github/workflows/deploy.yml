@@ -34,6 +34,7 @@ jobs:
             '{type:"service_account",project_id:"ci",private_key_id:"ci",private_key:.,client_email:"ci@ci.iam.gserviceaccount.com",client_id:"1",token_uri:"https://oauth2.googleapis.com/token"}' -c)
           docker run --rm --network host \
             -e SECRET_KEY=ci-only -e DEBUG=true \
+            -e ASSISTANT_ENABLED=true -e ASSISTANT_LLM=fake \
             -e DATABASE_HOST=127.0.0.1 -e DATABASE_PORT=5432 -e DATABASE_NAME=postgres \
             -e DATABASE_USER=postgres -e DATABASE_PASSWORD=ci \
             -e GOOGLE_DRIVE_STORAGE_JSON_KEY_FILE_CONTENTS="$key" \
