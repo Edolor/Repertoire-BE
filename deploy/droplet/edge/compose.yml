@@ -1,0 +1,32 @@
+# The server's Caddy: the only thing listening on the public ports. It serves
+# this API and the umami-server sites. setup.sh copies it to /opt/edge.
+name: edge
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    # The name umami-server's deploy script already uses.
+    container_name: app-caddy-1
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${API_SITES:-/opt/repertoire/repo/deploy/droplet/caddy}:/etc/caddy/api:ro
+      - ${API_CERTS:-/opt/repertoire/certs}:/etc/caddy/api-certs:ro
+      - ${UMAMI_SITES:-/opt/umami/repo/caddy}:/etc/caddy/sites:ro
+      - ${UMAMI_CERTS:-/opt/umami/certs}:/etc/caddy/certs:ro
+      - data:/data
+      - config:/config
+    networks: [edge]
+    mem_limit: 120m
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+networks:
+  edge:
+    external: true
+
+volumes:
+  data:
+  config:

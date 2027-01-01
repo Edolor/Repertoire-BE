@@ -1,0 +1,95 @@
+# The API on the small DigitalOcean server, behind the Caddy that already runs
+# there. deploy.sh starts it. Settings come from /opt/repertoire/.env.
+name: repertoire
+
+x-logs: &logs
+  driver: json-file
+  options: { max-size: 10m, max-file: "3" }
+
+services:
+  backend:
+    image: ${BACKEND_IMAGE:-ghcr.io/edolor/repertoire-be}:${IMAGE_TAG:?set by deploy.sh}
+    # One worker: each extra one is a full copy of the app, about 60 MB, and
+    # the server has 1 GB. The threads let chat replies stream side by side.
+    command: >
+      sh -c "python manage.py collectstatic --no-input -v 0 &&
+      python manage.py migrate -v 0 &&
+      python manage.py createcachetable &&
+      exec gunicorn base.wsgi:application --bind 0.0.0.0:8000
+      --workers 1 --threads 8 --timeout 120"
+    env_file: &settings
+      - path: ${SETTINGS_FILE:-/opt/repertoire/.env}
+        # As written: a "$" in a password is not a variable.
+        format: raw
+    environment:
+      DATABASE_HOST: database
+      DATABASE_PORT: "5432"
+      DEPLOYED_AT: ${DEPLOYED_AT:-}
+      DEPLOY_REVISION: ${DEPLOY_REVISION:-}
+    depends_on:
+      database:
+        condition: service_healthy
+    networks:
+      default:
+      edge:
+        aliases: [repertoire-api]
+    mem_limit: 300m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8000/', timeout=4)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+      start_interval: 3s
+    restart: unless-stopped
+    logging: *logs
+
+  # Owns the model SDKs. Nothing outside this network can reach it, and the
+  # API still starts when it is down.
+  llm-gateway:
+    image: ${GATEWAY_IMAGE:-ghcr.io/edolor/repertoire-llm-gateway}:${IMAGE_TAG:?set by deploy.sh}
+    # Only the model settings, never the rest of the file. deploy.sh writes it.
+    env_file:
+      - path: ${GATEWAY_FILE:-/opt/repertoire/gateway.env}
+        format: raw
+    expose: ["8800"]
+    mem_limit: 140m
+    restart: unless-stopped
+    logging: *logs
+
+  database:
+    # Same image as before the move, so the data and its sorting rules match.
+    image: pgvector/pgvector:pg17-trixie
+    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=30"]
+    env_file: *settings
+    # The image wants its own names for the values the app already has.
+    entrypoint:
+      - sh
+      - -c
+      - >
+        export POSTGRES_USER="$$DATABASE_USER" POSTGRES_PASSWORD="$$DATABASE_PASSWORD" POSTGRES_DB="$$DATABASE_NAME";
+        exec docker-entrypoint.sh "$$@"
+      - --
+    volumes:
+      - db:/var/lib/postgresql/data
+    shm_size: 64m
+    mem_limit: 200m
+    healthcheck:
+      # Over TCP: while it sets itself up for the first time the image runs a
+      # temporary server that only listens on the socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$DATABASE_USER\" -d \"$$DATABASE_NAME\""]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+      start_interval: 2s
+    restart: unless-stopped
+    logging: *logs
+
+networks:
+  # Shared with the server's Caddy, the only way in from outside.
+  edge:
+    external: true
+
+volumes:
+  db:

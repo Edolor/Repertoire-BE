@@ -1,0 +1,7 @@
+# Installed as /etc/cron.d/repertoire by setup.sh. Times are UTC.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+20 7 * * * root /opt/repertoire/repo/deploy/droplet/backup.sh 2>&1 | logger -t repertoire-backup
+30 3 * * * root docker exec repertoire-backend-1 python manage.py purge_clicks 2>&1 | logger -t repertoire-jobs
+40 3 * * * root docker exec repertoire-backend-1 python manage.py purge_contacts 2>&1 | logger -t repertoire-jobs
+10 * * * * root docker exec repertoire-backend-1 python manage.py sample_health 2>&1 | logger -t repertoire-jobs

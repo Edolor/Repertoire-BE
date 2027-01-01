@@ -1,0 +1,85 @@
+name: Test and deploy
+
+on:
+  push:
+    branches: [master, feat/digitalocean]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      database:
+        image: pgvector/pgvector:pg17-trixie
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 3s
+          --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -S warning deploy/droplet/*.sh
+      - run: docker build -q -t api -f Dockerfile.prod .
+      - name: Backend tests
+        run: |
+          key=$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | jq -Rs \
+            '{type:"service_account",project_id:"ci",private_key_id:"ci",private_key:.,client_email:"ci@ci.iam.gserviceaccount.com",client_id:"1",token_uri:"https://oauth2.googleapis.com/token"}' -c)
+          docker run --rm --network host \
+            -e SECRET_KEY=ci-only -e DEBUG=true \
+            -e DATABASE_HOST=127.0.0.1 -e DATABASE_PORT=5432 -e DATABASE_NAME=postgres \
+            -e DATABASE_USER=postgres -e DATABASE_PASSWORD=ci \
+            -e GOOGLE_DRIVE_STORAGE_JSON_KEY_FILE_CONTENTS="$key" \
+            api python manage.py test
+
+  images:
+    if: github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - { name: repertoire-be, context: ., file: Dockerfile.prod }
+          - { name: repertoire-llm-gateway, context: llm_gateway, file: llm_gateway/Dockerfile }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: true
+          provenance: false
+          tags: ghcr.io/edolor/${{ matrix.name }}:${{ github.sha }}
+          labels: org.opencontainers.image.source=https://github.com/Edolor/Repertoire-BE
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,scope=${{ matrix.name }},mode=max
+
+  # No server password or key is stored in GitHub. This only moves the "live"
+  # branch; the server checks that branch and updates itself.
+  deploy:
+    if: github.event_name == 'push'
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: git push --force origin "HEAD:refs/heads/live"

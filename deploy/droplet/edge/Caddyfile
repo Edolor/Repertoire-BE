@@ -1,0 +1,2 @@
+import /etc/caddy/api/*.caddy
+import /etc/caddy/sites/*.caddy
