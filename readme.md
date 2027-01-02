@@ -351,19 +351,33 @@ For a new server: clone this repository to `/opt/repertoire/repo`, put the setti
 
 To apply a settings change without new code, run `deploy.sh --force` on the server.
 
-## Restoring from a backup
+## Backups
 
-`deploy/droplet/backup.sh` writes a full dump to `/opt/repertoire/backups` every night and keeps 14 days of them. To restore one, on the server:
+`deploy/droplet/backup.sh` runs every night. It puts the site's database, the Umami database and the private settings into one file, encrypts it with [age](https://age-encryption.org), and stores it in the `Site backups` folder of the Google Drive account the site's images use, for 30 days. If it fails, the owner's phone gets an alert. The site's database is also kept in `/opt/repertoire/backups` for 14 days.
+
+The server has only the public half of the key, in `/opt/repertoire/backup.pub`, which can lock a backup but not open one. `age-keygen` makes the pair. Keep the private half away from the server: without it, no backup can be opened.
+
+```bash
+# Once: let your own Google account see the folder. Prints its link.
+docker exec repertoire-backend-1 python manage.py upload_backup --share you@example.com
+```
+
+To open a backup downloaded from Drive, on your own computer:
+
+```bash
+age -d -i <private key file> <date>.tar.age | tar -x
+```
+
+That gives `site.dump`, `umami.dump`, `site.env`, `umami.env` and `umami-certs`. To put the site's database back, copy `site.dump` to the server and run:
 
 ```bash
 docker stop repertoire-backend-1
 docker exec -i repertoire-database-1 sh -c \
-  'pg_restore -U "$DATABASE_USER" -d "$DATABASE_NAME" --clean --if-exists --no-owner' \
-  </opt/repertoire/backups/<file>.dump
+  'pg_restore -U "$DATABASE_USER" -d "$DATABASE_NAME" --clean --if-exists --no-owner' <site.dump
 docker start repertoire-backend-1
 ```
 
-This replaces everything in the database with what was there when the dump was taken, the assistant's documents and conversations included. The dumps hold password hashes and contact emails, so keep any copy private. They are on the same server as the database, so losing the server loses both.
+This replaces everything in the database with what was there when the backup was made. On a new server, `site.env` becomes `/opt/repertoire/.env` without its three `NTFY_` lines, and `alerts.sh` makes new logins for the phone alerts. Opened backups hold password hashes, visitors' messages and keys, so delete them when you are done.
 
 Rolling back the console's two migrations (`migrate command zero` and `migrate contact 0001`) deletes every message's read flag and the whole console audit log, so run `backup.sh` first if you want them back.
 

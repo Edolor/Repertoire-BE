@@ -21,6 +21,8 @@ if ! grep -q alerts.aghoghomena.com \
     -keyout $root/certs/origin.key -out $root/certs/origin.crt 2>/dev/null)
 fi
 
+command -v age >/dev/null || (apt-get update -q && apt-get install -yq age)
+
 docker network inspect edge >/dev/null 2>&1 || docker network create edge
 
 mkdir -p /opt/edge
