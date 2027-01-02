@@ -1,6 +1,6 @@
 # Cloudflare only: Caddy asks for the client certificate Cloudflare presents,
-# so the API can trust the visitor address Cloudflare sends with each request.
-api.aghoghomena.com {
+# so both can trust the visitor address Cloudflare sends with each request.
+(repertoire) {
 	tls /etc/caddy/api-certs/origin.crt /etc/caddy/api-certs/origin.key {
 		client_auth {
 			mode require_and_verify
@@ -8,8 +8,16 @@ api.aghoghomena.com {
 		}
 	}
 
-	reverse_proxy repertoire-api:8000 {
-		# Send chat replies on as they are written.
+	reverse_proxy {args[0]} {
+		# Send chat replies and alerts on as they are written.
 		flush_interval -1
 	}
+}
+
+api.aghoghomena.com {
+	import repertoire repertoire-api:8000
+}
+
+alerts.aghoghomena.com {
+	import repertoire repertoire-ntfy:80
 }

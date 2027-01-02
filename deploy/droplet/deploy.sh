@@ -29,7 +29,7 @@ apply() {
   export DEPLOYED_AT
   git checkout --quiet --detach "$1" &&
     python3 "$REPO/deploy/droplet/settings.py" "$ROOT/.env" "$STATE" &&
-    compose pull --quiet --ignore-pull-failures backend llm-gateway database &&
+    compose pull --quiet --ignore-pull-failures backend llm-gateway database ntfy &&
     compose up -d --remove-orphans --wait --wait-timeout 240 &&
     docker exec "$CADDY" caddy validate --config /etc/caddy/Caddyfile &&
     docker exec "$CADDY" caddy reload --config /etc/caddy/Caddyfile &&

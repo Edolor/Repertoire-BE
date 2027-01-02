@@ -71,12 +71,16 @@ class ContactTestCase(APITestCase):
                          HTTP_CF_CONNECTING_IP="203.0.113.7")
         self.assertEqual(Contact.objects.get().ip_address, "203.0.113.7")
 
-    def test_sends_reply_and_notification(self):
-        with mock.patch.dict("os.environ", {"PERSONAL_EMAIL": "owner@example.com"}):
-            self.client.post(reverse("contact:create"), self.data)
-        self.assertEqual(
-            [m.to for m in mail.outbox], [[self.data["email"]], ["owner@example.com"]]
+    def test_alerts_the_owner_with_the_whole_message(self):
+        with mock.patch("contact.signals.alerts.send_soon") as send:
+            self.client.post(reverse("contact:create"), {**self.data, "email": "jo+x&y@example.com"})
+        send.assert_called_once_with(
+            "Message from John doe",
+            "jo+x&y@example.com\n\nI am enquiring about something",
+            path=f"/contact?id={Contact.objects.get().pk}",
+            actions=[{"action": "view", "label": "Reply", "url": "mailto:jo%2Bx%26y@example.com"}],
         )
+        self.assertEqual(mail.outbox, [])
 
     def test_rejects_links_and_line_breaks_in_name(self):
         for name in ["Win money at http://spam.example", "visit spam.xyz now",
@@ -125,15 +129,7 @@ class ContactTestCase(APITestCase):
                          HTTP_CF_CONNECTING_IP="<script>", HTTP_X_REAL_IP="1.2.3.4")
         self.assertEqual(Contact.objects.get().ip_address, "127.0.0.1")
 
-    def test_refused_reply_still_notifies_owner(self):
-        from contact import mail as contact_mail
-        with mock.patch.object(contact_mail, "send_mail", side_effect=[Exception("refused"), 1]) as send:
-            with self.assertLogs("contact.signals", level="ERROR"):
-                response = self.client.post(reverse("contact:create"), self.data)
-        self.assertEqual(response.status_code, 201)
-        self.assertEqual(send.call_count, 2)
-
-    def test_restoring_a_backup_sends_no_mail(self):
+    def test_restoring_a_backup_sends_no_alert(self):
         import json, tempfile, os
         from django.core.management import call_command
         fixture = [{"model": "contact.contact", "pk": "6f1c1d5e-7a52-4c5a-9a55-2c1b0b8f0c11",
@@ -142,8 +138,9 @@ class ContactTestCase(APITestCase):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
             json.dump(fixture, f)
         try:
-            call_command("loaddata", f.name, verbosity=0)
+            with mock.patch("contact.signals.alerts.send_soon") as send:
+                call_command("loaddata", f.name, verbosity=0)
         finally:
             os.unlink(f.name)
         self.assertEqual(Contact.objects.count(), 1)
-        self.assertEqual(len(mail.outbox), 0)
+        send.assert_not_called()

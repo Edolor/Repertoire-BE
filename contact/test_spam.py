@@ -391,23 +391,23 @@ class FormScoringTests(TestCase):
 
     def send(self, row):
         name, email, message = row
-        with mock.patch.dict("os.environ", {"PERSONAL_EMAIL": "owner@example.com"}):
+        with mock.patch("contact.signals.alerts.send_soon") as self.alert:
             response = self.client.post(
                 reverse("contact:create"), {"name": name, "email": email, "message": message})
         self.assertEqual(response.status_code, 201, response.content)
         return response.json()
 
-    def test_spam_is_kept_and_reported_but_gets_no_reply(self):
+    def test_spam_is_kept_without_an_alert(self):
         body = self.send(SPAM[0])
         self.assertTrue(Contact.objects.get().is_spam)
-        self.assertEqual([m.to for m in mail.outbox], [["owner@example.com"]])
+        self.alert.assert_not_called()
         # The sender is not told, so there is nothing to tune a pitch against.
         self.assertEqual(body, {"success": True, "response": "Message created"})
 
-    def test_a_real_message_still_gets_its_reply(self):
+    def test_a_real_message_alerts_the_owner(self):
         self.send(REAL[0])
         self.assertFalse(Contact.objects.get().is_spam)
-        self.assertEqual([m.to for m in mail.outbox], [[REAL[0][1]], ["owner@example.com"]])
+        self.alert.assert_called_once()
 
     def test_a_visitor_cannot_choose_the_box(self):
         name, email, message = REAL[0]

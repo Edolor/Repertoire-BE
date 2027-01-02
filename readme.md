@@ -114,9 +114,6 @@ DATABASE_PORT=5432
 DATABASE_USER=your-db-user
 DATABASE_PASSWORD=your-db-password
 DATABASE_HOST=localhost
-EMAIL_HOST=smtp.gmail.com
-EMAIL_USERNAME=your-email@gmail.com
-EMAIL_PASSWORD=your-email-password
 EXTERNAL_HOSTNAME=your-external-hostname
 ```
 
@@ -176,7 +173,6 @@ and `DEPLOY_REVISION` to the backend on each deploy.
 
 ```env
 HEALTH_CERT_HOSTS=               # comma separated; empty checks www, api, command, analytics and stats
-HEALTH_ALERT_EMAILS=false        # true mails the owner when a check starts or stops failing
 HEALTH_PHOENIX_URL=              # e.g. http://phoenix:6006/healthz; empty leaves the check out
 HEALTH_UMAMI_URL=https://stats.aghoghomena.com/api/heartbeat
 ```
@@ -185,17 +181,37 @@ HEALTH_UMAMI_URL=https://stats.aghoghomena.com/api/heartbeat
 the page can show the last 30 days and since when something has been wrong.
 It keeps 90 days. Add `?tz=America/Toronto` for days in that time zone instead
 of UTC, each marked with the worst status it saw, even one left over from the
-evening before. A day with no sample stays `none`. `GET /command/usage/` takes
+evening before. A check that starts or stops failing sends an alert (see
+[Alerts](#alerts)). A day with no sample stays `none`. `GET /command/usage/` takes
 the same `tz`; its token budget and rate-limit counts stay on UTC days.
 
 ### Contact messages
 
 `contact/spam.py` marks sales pitches (SEO, guest posts, traffic, domain
-renewals) as they arrive. They go to the console's spam box and get no
-automatic reply; the owner is still mailed about every message. A deleted
+renewals) as they arrive. They go to the console's spam box without an
+alert; every other message is sent to the owner's phone in full. A deleted
 message waits in the bin, and `python manage.py purge_contacts` deletes it for
 good after 30 days. The nightly and hourly jobs are in
 `deploy/droplet/repertoire.cron`.
+
+### Alerts
+
+New contact messages and health changes go to the owner's phone through a
+private [ntfy](https://ntfy.sh) server (the `ntfy` service in
+`deploy/droplet/compose.yml`, at `alerts.aghoghomena.com`). Nobody can read or
+post without a login. Without all three settings nothing is sent, and a failed
+alert never affects the message or the health sample it is about.
+
+```env
+NTFY_URL=http://ntfy
+NTFY_TOPIC=site
+NTFY_TOKEN=            # written by deploy/droplet/alerts.sh
+```
+
+`deploy/droplet/alerts.sh` makes the two logins: one for the phone, which can
+only read, with a password typed in when asked, and one for the API, which can
+only post. In the ntfy app, add the server `https://alerts.aghoghomena.com`
+with the phone login and subscribe to `site`.
 
 ### Site analytics
 
@@ -322,10 +338,11 @@ A failing test stops the deploy. GitHub holds no password or key for the server.
 
 | File in `deploy/droplet` | What it does |
 | --- | --- |
-| `compose.yml` | the API, the model gateway and PostgreSQL |
+| `compose.yml` | the API, the model gateway, PostgreSQL and ntfy |
 | `deploy.sh` | applies a new version, or restores the last one |
 | `settings.py` | turns `/opt/repertoire/.env` into the files Docker reads |
-| `caddy/api.caddy` | serves the API, to Cloudflare only |
+| `caddy/api.caddy` | serves the API and ntfy, to Cloudflare only |
+| `alerts.sh` | makes the ntfy logins |
 | `edge/` | the Caddy shared with the other sites on the server |
 | `backup.sh`, `repertoire.cron` | the nightly backup and the cleanup jobs |
 | `setup.sh` | one-time server setup |

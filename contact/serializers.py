@@ -5,10 +5,10 @@ from rest_framework import serializers
 
 from .models import Contact
 
-# The sender's name goes into the automatic reply, so it may only look like
+# The sender's name is the title of the owner's alert, so it may only look like
 # a name (or a name and company): letters, digits, spaces and the punctuation
 # names use. No slashes, colons or @, and nothing shaped like a domain, so a
-# link can't ride along in mail sent from this address.
+# link can't ride along in it.
 _NAME_PUNCTUATION = set(".,'&()-`\u00b4\u2019\u2010\u2011")
 _JOINERS = {"\u200c", "\u200d"}  # used inside Persian and Indic names
 # Any letters or digits on both sides of a dot (two or more after it) look

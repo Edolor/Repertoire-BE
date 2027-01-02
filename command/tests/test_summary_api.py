@@ -37,7 +37,7 @@ class SummaryTests(DevConsoleTestCase):
 
     def test_a_message_counts_in_one_box_only(self):
         now = timezone.now()
-        # bulk_create sends no signal, so nothing is mailed.
+        # bulk_create sends no signal, so no alert goes out.
         Contact.objects.bulk_create(
             Contact(name="Ada", email="ada@example.com", message="Hello", **fields)
             for fields in (

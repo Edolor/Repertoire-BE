@@ -12,10 +12,12 @@ install -d -m 700 $root/state $root/certs $root/backups
 
 # Cloudflare's SSL mode is Full, which accepts a self-signed certificate here.
 # Full (strict) would need a Cloudflare origin certificate in its place.
-if [ ! -f $root/certs/origin.key ]; then
+names=DNS:api.aghoghomena.com,DNS:alerts.aghoghomena.com
+if ! grep -q alerts.aghoghomena.com \
+  <<<"$(openssl x509 -in $root/certs/origin.crt -noout -ext subjectAltName 2>/dev/null)"; then
   (umask 077 && openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
     -subj "/CN=repertoire origin" \
-    -addext "subjectAltName=DNS:api.aghoghomena.com" \
+    -addext "subjectAltName=$names" \
     -keyout $root/certs/origin.key -out $root/certs/origin.crt 2>/dev/null)
 fi
 

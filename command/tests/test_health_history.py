@@ -1,11 +1,9 @@
 """What the Health page says about the past, and the hourly job that
 stores it. The checks are replaced here, so nothing leaves the machine."""
-import os
 from datetime import datetime, timedelta, timezone as dt_timezone
 from io import StringIO
 from unittest import mock
 
-from django.core import mail
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 
@@ -144,15 +142,17 @@ def checks_answering(**answers):
 
 
 @own_cache
-@mock.patch.dict(os.environ, {"PERSONAL_EMAIL": "owner@example.com"})
 class SampleHealthTests(TestCase):
     def setUp(self):
         health.cache.clear()
+        self.alert = mock.Mock()
 
     def run_job(self, **answers):
         health.cache.clear()
         out = StringIO()
-        with checks_answering(**answers):
+        with checks_answering(**answers), mock.patch(
+            "command.management.commands.sample_health.alerts.send", self.alert
+        ):
             call_command("sample_health", stdout=out)
         return out.getvalue()
 
@@ -187,50 +187,24 @@ class SampleHealthTests(TestCase):
         self.assertNotIn(old.pk, ids)
         self.assertIn(kept.pk, ids)
 
-    def test_no_mail_unless_switched_on(self):
+    def test_alerts_once_when_a_check_starts_and_stops_failing(self):
         self.run_job(backup=("ok", ""), umami=("ok", ""))
-        self.run_job(backup=("failing", "Down."), umami=("ok", ""))
-        self.assertEqual(mail.outbox, [])
-
-    @override_settings(HEALTH_ALERT_EMAILS=True)
-    def test_mails_once_when_a_check_starts_and_stops_failing(self):
-        self.run_job(backup=("ok", ""), umami=("ok", ""))
-        self.assertEqual(mail.outbox, [])
+        self.alert.assert_not_called()
         for _ in range(2):
             self.run_job(backup=("failing", "Backups have stopped."), umami=("ok", ""))
-        self.assertEqual(len(mail.outbox), 1)
-        message = mail.outbox[0]
-        self.assertEqual(message.to, ["owner@example.com"])
-        self.assertIn("Database backup", message.body)
-        self.assertIn("Backups have stopped.", message.body)
-        self.assertNotIn("Umami", message.body)
+        self.alert.assert_called_once_with(
+            "Site health changed",
+            "Database backup: ok to failing. Backups have stopped.",
+            path="/health",
+        )
         self.run_job(backup=("warning", "Late."), umami=("ok", ""))
-        self.assertEqual(len(mail.outbox), 2)
+        self.assertEqual(self.alert.call_count, 2)
 
-    @override_settings(HEALTH_ALERT_EMAILS=True)
-    def test_ok_to_warning_is_not_worth_a_mail(self):
+    def test_ok_to_warning_is_not_worth_an_alert(self):
         self.run_job(backup=("ok", ""), umami=("ok", ""))
         self.run_job(backup=("warning", "Late."), umami=("ok", ""))
-        self.assertEqual(mail.outbox, [])
+        self.alert.assert_not_called()
 
-    @override_settings(HEALTH_ALERT_EMAILS=True)
     def test_the_first_sample_is_not_a_change(self):
         self.run_job(backup=("failing", "Down."), umami=("ok", ""))
-        self.assertEqual(mail.outbox, [])
-
-    @override_settings(HEALTH_ALERT_EMAILS=True)
-    def test_a_refused_mail_does_not_lose_the_sample(self):
-        self.run_job(backup=("ok", ""), umami=("ok", ""))
-        with mock.patch("command.management.commands.sample_health.send_mail",
-                        side_effect=OSError("refused")), \
-                self.assertLogs("command.management.commands.sample_health", "ERROR"):
-            self.run_job(backup=("failing", "Down."), umami=("ok", ""))
-        self.assertEqual(HealthSample.objects.filter(name="backup").count(), 2)
-
-    @override_settings(HEALTH_ALERT_EMAILS=True)
-    def test_no_owner_address_is_logged_not_raised(self):
-        self.run_job(backup=("ok", ""), umami=("ok", ""))
-        with mock.patch.dict(os.environ, {"PERSONAL_EMAIL": ""}), \
-                self.assertLogs("command.management.commands.sample_health", "ERROR"):
-            self.run_job(backup=("failing", "Down."), umami=("ok", ""))
-        self.assertEqual(mail.outbox, [])
+        self.alert.assert_not_called()
